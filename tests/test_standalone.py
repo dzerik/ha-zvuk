@@ -979,3 +979,51 @@ async def test_station_delivery_is_per_profile_and_keeps_range_and_ownership(
         hass_admin_user.id, {"action": "disconnect", "revision": signed["revision"]}
     )
     assert (await web.get(URL(stream).raw_path_qs)).status == 404
+
+
+async def test_station_favorites_from_middle_survive_ui_disconnect(
+    hass, hass_ws_client, player, entry, signed, hass_admin_user, monkeypatch
+):
+    async def download(url, path):
+        # 419 seconds of synthetic 128 kbps frames.
+        await asyncio.to_thread(path.write_bytes, (bytes.fromhex("fffb9000") + bytes(413)) * 16040)
+
+    monkeypatch.setattr(stream, "_download", download)
+    calls = async_mock_service(hass, "media_player", "play_media")
+    upstream = entry.runtime_data.accounts._clients[hass_admin_user.id][0]
+    upstream.stream.side_effect = lambda tid: (
+        "https://cdn.example/audio",
+        {"id": tid, "duration": 419, "title": "Test"},
+    )
+    ws = await hass_ws_client()
+    await ws.send_json_auto_id(
+        {
+            "type": "zvuk/queue",
+            "player": player,
+            "action": "start",
+            "track_ids": ["41", "42", "43"],
+            "index": 1,
+        }
+    )
+    assert (await ws.receive_json())["success"]
+    await ws.close()
+    url = calls[0].data["media_content_id"]
+
+    def report(state, position):
+        attrs = {"supported_features": 512, "media_position": position}
+        if position:
+            attrs.update(media_duration=419, media_content_id=url)
+        hass.states.async_set(player, state, attrs, force_update=True)
+
+    for position in [380, 382, 396]:
+        report("playing", position)
+        report("paused", 0)
+        await hass.async_block_till_done()
+        assert len(calls) == 1
+    report("playing", 418)
+    report("paused", 418.96)
+    report("paused", 0)
+    await hass.async_block_till_done()
+    assert [call.args[0] for call in upstream.stream.await_args_list] == ["42", "43"]
+    assert entry.runtime_data.queues.active[player].index == 2
+    assert len(calls) == 2

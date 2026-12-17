@@ -125,14 +125,21 @@ def _public_image(src: Any) -> str | None:
         return None
     try:
         parts = urlsplit(url)
+        params = parse_qsl(parts.query, keep_blank_values=True)
+        hashes = [value for key, value in params if key == "hash"]
+        if hashes and (
+            parts.hostname != "cdn-image.zvuk.com"
+            or parts.path != "/pic"
+            or len(hashes) != 1
+            or not re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", hashes[0])
+        ):
+            return None
         if (
             (parts.hostname != "zvuk.com" and not (parts.hostname or "").endswith(".zvuk.com"))
             or parts.username is not None
             or parts.port not in (443, None)
             or parts.fragment
-            or any(
-                k not in {"type", "id", "size", "format", "v"} for k, _ in parse_qsl(parts.query)
-            )
+            or any(k not in {"type", "id", "size", "format", "v", "hash"} for k, _ in params)
         ):
             return None
     except ValueError:

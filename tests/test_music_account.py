@@ -198,4 +198,34 @@ async def test_original_for_current_track_only(manager, client):
     assert (await manager.karaoke("one", words, 80))["lines"] == words["lines"]
     assert await manager.karaoke("another", data, 80) == data
     client.lyrics.side_effect = TimeoutError
-    assert await manager.karaoke("one", data, 80) == data
+    assert (await manager.karaoke("one", data, 80))["translation"] == "One"
+    client.lyrics.assert_awaited_once_with("42")
+    missing = {**data, "track_id": "43"}
+    assert await manager.karaoke("one", missing, 80) == missing
+
+
+async def test_lyrics_are_private_bounded_to_the_active_account_and_not_persisted(
+    manager, client, monkeypatch
+):
+    state = await manager.connect("one", "fake-personal-token", "")
+    await manager.connect("two", "second-personal-token", "")
+    client.lyrics.return_value = {"lyrics": "test words", "type": "text"}
+    msg = {"action": "lyrics", "revision": state["revision"], "content_id": "42"}
+    original = await manager.request("one", msg)
+    original["lyrics"] = "corrupt"
+    assert (await manager.request("one", msg))["lyrics"] == "test words"
+    client.lyrics.assert_awaited_once_with("42")
+    assert "test words" not in repr(await manager.store.async_load())
+    other = await manager.status("two")
+    client.lyrics.return_value = {"lyrics": "other words"}
+    assert (await manager.request("two", {**msg, "revision": other["revision"]}))[
+        "lyrics"
+    ] == "other words"
+    await manager.request("one", {"action": "disconnect", "revision": state["revision"]})
+    fresh = await manager.connect("one", "new-personal-token", "")
+    msg["revision"] = fresh["revision"]
+    client.lyrics.return_value = {"lyrics": "new words"}
+    assert (await manager.request("one", msg))["lyrics"] == "new words"
+    monkeypatch.setattr(accounts, "monotonic", lambda: 10**12)
+    client.lyrics.return_value = {"lyrics": "updated"}
+    assert (await manager.request("one", msg))["lyrics"] == "updated"

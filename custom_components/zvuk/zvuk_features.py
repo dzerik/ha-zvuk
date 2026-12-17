@@ -56,7 +56,10 @@ async def statistics(client):
         if not row:
             continue
         if row.get("title") and len(tracks) < 5:
-            tracks.append({"title": row["title"], "count": count})
+            item = {"title": row["title"], "count": count}
+            if row.get("cover_url"):
+                item["cover_url"] = row["cover_url"]
+            tracks.append(item)
         credited = set()
         for artist in row.get("artists", []):
             title = artist.get("title")
@@ -105,7 +108,12 @@ async def hidden_page(client, offset):
             people = row.get("artists") or []
             subtitle = ", ".join(a if isinstance(a, str) else a.get("title", "") for a in people)
             result[key].append(
-                {"id": cid, "title": row.get("title") or f"{label} {cid}", "subtitle": subtitle}
+                {
+                    "id": cid,
+                    "title": row.get("title") or f"{label} {cid}",
+                    "subtitle": subtitle,
+                    **({"cover_url": row["cover_url"]} if row.get("cover_url") else {}),
+                }
             )
     return result
 

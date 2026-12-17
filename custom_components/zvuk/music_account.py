@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import asdict
 from datetime import UTC, datetime
 from time import monotonic
@@ -45,6 +45,8 @@ class MusicAccounts:
         self._write = asyncio.Lock()
         self._locks = defaultdict(asyncio.Lock)
         self._clients = {}
+        # Separate from HA storage. Never persist lyrics or share them between profiles.
+        self._lyrics = OrderedDict()
         self._users = None
         self._closed = False
 
@@ -154,8 +156,12 @@ class MusicAccounts:
                 users.pop(owner, None)
             await self.store.async_save(users)
             self._users = users
-        if self._on_change and (not record or record.get("revision") != previous_revision):
-            self._on_change(owner)
+        if not record or record.get("revision") != previous_revision:
+            for key in list(self._lyrics):
+                if key[0] == owner:
+                    del self._lyrics[key]
+            if self._on_change:
+                self._on_change(owner)
 
     async def status(self, owner):
         data = await self._read(owner)
@@ -178,6 +184,7 @@ class MusicAccounts:
         for owner in list(self._locks):
             async with self._locks[owner]:
                 await self._drop(owner)
+        self._lyrics.clear()
 
     async def connect(self, owner, token, revision, *, legacy=None):
         if not isinstance(token, str) or not re.fullmatch(r"[!-~]{12,4096}", token):
@@ -337,7 +344,23 @@ class MusicAccounts:
         if action == "playlists":
             return await client.playlists()
         if action == "lyrics":
-            return await client.lyrics(cid)
+            # _client revalidates the session even for cache hits. The caller holds
+            # the owner lock, so concurrent karaoke views share the same request.
+            key = (owner, record["revision"], cid)
+            cached = self._lyrics.get(key)
+            if cached and monotonic() - cached[0] < 3600:
+                self._lyrics.move_to_end(key)
+                return cached[1].copy()
+            data = await client.lyrics(cid)
+            if (
+                data.get("lyrics")
+                and sum(len(data.get(k) or "") for k in ("lyrics", "translation")) <= 131072
+            ):
+                self._lyrics[key] = (monotonic(), data.copy())
+                self._lyrics.move_to_end(key)
+                if len(self._lyrics) > 64:
+                    self._lyrics.popitem(last=False)
+            return data
         result = await playlist_request(client, msg)
         if action in {"create", "delete"}:
             await self._update_snapshot(

@@ -499,3 +499,20 @@ async def test_initialize_private_session_without_token(target):
         assert all("x-auth-token" not in r.headers for r in calls[:2])
     finally:
         await client.aclose()
+
+
+async def test_public_cdn_artwork_hash_is_not_a_private_query():
+    url = "https://cdn-image.zvuk.com/pic?hash=01234567-abcd-4567-8901-234567890123&id=7&size={size}&type=release"
+    variants = [
+        url,
+        url + "&token=private",
+        url.replace("cdn-image", "other"),
+        url.replace("hash=01234567", "hash=secret"),
+        url.replace("/pic?", "/private?"),
+        url + "&hash=01234567-abcd-4567-8901-234567890123",
+    ]
+    rows = [{"id": i, "release": {"image": {"src": src}}} for i, src in enumerate(variants, 1)]
+    async with session(data(getTracks=rows)) as (client, _):
+        result = await client.get_tracks([str(item["id"]) for item in rows])
+        assert result[0]["cover_url"] == url.replace("{size}", "400x400")
+        assert all(not t["cover_url"] for t in result[1:])
