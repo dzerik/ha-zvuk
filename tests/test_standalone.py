@@ -304,6 +304,7 @@ async def test_media_browser_trusted_identity_only(hass, entry, hass_admin_user,
     source = "media-source://zvuk"
     with websocket_api.current_connection.set(SimpleNamespace(user=hass_admin_user)):
         root = await media_source.async_browse_media(hass, source)
+        assert root.title == "Zvuk"
         assert any(node.identifier == "favorites" for node in root.children)
         fav = await media_source.async_browse_media(hass, source + "/favorites")
         assert fav.children[0].media_content_id == source + "/track/42"

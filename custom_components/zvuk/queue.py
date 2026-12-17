@@ -77,7 +77,7 @@ class Completion:
 
 
 def _metadata(track):
-    title = track.get("title") or "Звук"
+    title = track.get("title") or "Zvuk"
     artist = ", ".join(track.get("artists", []))
     data = {"metadataType": 3, "title": title, "artist": artist, "subtitle": artist}
     if cover := track.get("cover_url"):

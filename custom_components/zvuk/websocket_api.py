@@ -159,7 +159,7 @@ async def _music(hass, client, owner, msg):
                         return cards[0]
             except Exception:
                 pass
-        return {"id": cid, "type": kind, "pt": kind, "title": f"Звук · {cid}"}
+        return {"id": cid, "type": kind, "pt": kind, "title": f"Zvuk · {cid}"}
     if not (cid := msg.get("content_id")):
         raise AccountError("invalid_args")
     if action == "playlist":
@@ -236,20 +236,20 @@ async def handle(hass, connection, msg):
             "export_unavailable": "Для трека нет разрешённого источника файла.",
             "export_failed": "Не удалось сохранить аудиофайл в медиатеку HA.",
             "export_exists": "Файл уже есть в медиатеке HA.",
-            "not_connected": "Подключите личный аккаунт Звука.",
+            "not_connected": "Подключите личный аккаунт Zvuk.",
             "queue_changed": "Очередь изменилась. Обновите список.",
             "account_changed": "Подключение изменилось. Обновите раздел.",
             "invalid_player": "Выберите доступный внешний плеер.",
-            "expired": "Снова войдите в Звук.",
-            "short_stream": "Звук предоставил только фрагмент трека. Проверьте подписку.",
+            "expired": "Снова войдите в Zvuk.",
+            "short_stream": "Zvuk предоставил только фрагмент трека. Проверьте подписку.",
             "transfer_unconfirmed": "Новый плеер не подтвердил трек. Исходный не останавливали. Проверьте оба плеера.",
             "transfer_uncertain": "Проверьте оба плеера. Остановка не подтверждена.",
-        }.get(str(error), "Звук не подтвердил операцию.")
+        }.get(str(error), "Zvuk не подтвердил операцию.")
         connection.send_error(msg["id"], str(error), reason)
     except Unauthorized:
         connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
     except Exception:
-        connection.send_error(msg["id"], "zvuk_error", "Не удалось выполнить запрос к Звуку.")
+        connection.send_error(msg["id"], "zvuk_error", "Не удалось выполнить запрос к Zvuk.")
     else:
         connection.send_result(msg["id"], result)
 

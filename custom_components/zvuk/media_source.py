@@ -18,7 +18,7 @@ from .const import DOMAIN
 from .runtime import runtime
 
 _SECTIONS = {
-    "discover": "Подборки Звука",
+    "discover": "Подборки Zvuk",
     "favorites": "Избранное",
     "history": "История прослушиваний",
     "playlists": "Мои плейлисты",
@@ -51,7 +51,7 @@ def _children(data, *, private=False):
     for kind in ("tracks", "artists", "releases", "playlists"):
         for item in data.get(kind, []):
             folder = "personal" if private and kind == "playlists" else kind[:-1]
-            title = item.get("title") or "Звук"
+            title = item.get("title") or "Zvuk"
             if kind == "tracks":
                 artists = item.get("artists") or []
                 if artists and all(isinstance(a, str) for a in artists):
@@ -67,14 +67,14 @@ def _children(data, *, private=False):
 class ZvukSource(MediaSource):
     """Browse public pages without a profile and isolate personal pages by HA identity."""
 
-    name = "Звук"
+    name = "Zvuk"
 
     async def async_browse_media(self, item):
         """Show public discovery or the signed-in user's selected page."""
         try:
             return await self._browse(item)
         except Exception:
-            raise BrowseError("Не удалось открыть раздел Звука.") from None
+            raise BrowseError("Не удалось открыть раздел Zvuk.") from None
 
     async def _browse(self, item):
         service = runtime(item.hass)
@@ -134,14 +134,14 @@ class ZvukSource(MediaSource):
             data = await runtime(item.hass).catalogue.search(query.search_query[:200], limit=25)
             return SearchMedia(result=list(_children(data)))
         except Exception:
-            raise BrowseError("Не удалось выполнить поиск в Звуке.") from None
+            raise BrowseError("Не удалось выполнить поиск в Zvuk.") from None
 
     async def async_resolve_media(self, item):
         """Issue only one anonymous URL for a human's own track and explicit player."""
         user = current_user()
         match = re.fullmatch(r"track/([1-9][0-9]{0,19})", item.identifier or "")
         if not user or not match:
-            raise Unresolvable("Войдите в Звук и выберите трек.")
+            raise Unresolvable("Войдите в Zvuk и выберите трек.")
         try:
             service = runtime(item.hass)
             destination = None
