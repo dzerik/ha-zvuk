@@ -492,3 +492,129 @@ async def test_manual_stop_does_not_restart_queue(hass, entry, player, signed, h
     hass.states.async_set(player, "idle", attrs)
     await hass.async_block_till_done()
     assert len(calls) == 1 and player not in manager.active
+
+
+@pytest.fixture
+async def station_run(hass, entry, player, signed, hass_admin_user):
+    """The Station reports a final position, then a second, empty pause."""
+    manager = entry.runtime_data.queues
+    calls = async_mock_service(hass, "media_player", "play_media")
+    client = entry.runtime_data.accounts._clients[hass_admin_user.id][0]
+    client.stream.side_effect = lambda tid: (
+        "https://cdn.example/audio",
+        {"id": tid, "duration": 154, "title": "Трек"},
+    )
+    await manager.request(
+        Context(user_id=hass_admin_user.id),
+        {
+            "action": "start",
+            "player": player,
+            "track_ids": ["42", "43", "44"],
+        },
+    )
+    url = calls[0].data["media_content_id"]
+
+    def report(state, position, *, media_id=url, duration=154):
+        attrs = {"supported_features": 512, "media_position": position}
+        if media_id:
+            attrs["media_content_id"] = media_id
+        if duration is not None:
+            attrs["media_duration"] = duration
+        hass.states.async_set(player, state, attrs, force_update=True)
+
+    return manager, calls, report
+
+
+@pytest.mark.parametrize("pause_first", [False, True])
+async def test_station_finishes_once_after_confirmed_end_and_reset(
+    hass, player, station_run, pause_first
+):
+    manager, calls, report = station_run
+    report("playing", 5)
+    if pause_first:
+        report("paused", 40)
+        report("paused", 0, media_id=None, duration=None)
+        await hass.async_block_till_done()
+        assert len(calls) == 1
+        report("playing", 41)
+    report("playing", 153)
+    report("paused", 154)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+    for _ in range(2):
+        report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and manager.active[player].index == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["no_play", "early", "stop", "other", "wrong_duration", "no_id", "resume", "expired"]
+)
+async def test_station_no_unconfirmed_continuation(hass, station_run, case, monkeypatch):
+    _, calls, report = station_run
+    if case != "no_play":
+        report("playing", 153)
+    if case == "other":
+        report("paused", 154, media_id="foreign")
+    elif case == "no_id":
+        report("paused", 154, media_id=None)
+    elif case == "wrong_duration":
+        report("paused", 12, duration=12)
+    elif case != "stop":
+        report("paused", 153 if case == "early" else 154)
+    await hass.async_block_till_done()
+    if case == "resume":
+        report("playing", 20)
+    if case == "expired":
+        monkeypatch.setattr("custom_components.zvuk.queue.monotonic", lambda: 10**12)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("change", ["playing", "foreign", "early_pause"])
+async def test_station_rechecks_before_sending_next(hass, station_run, change, monkeypatch):
+    _, calls, report = station_run
+    original = stream._download
+    entered = False
+
+    async def blocked(url, path):
+        nonlocal entered
+        entered = True
+        await original(url, path)
+        if change == "foreign":
+            report("playing", 0, media_id="other")
+        elif change == "playing":
+            report("playing", 10)
+        else:
+            report("paused", 15)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(stream, "_download", blocked)
+    report("playing", 150)
+    report("paused", 154)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert entered and len(calls) == 1
+
+
+async def test_cast_pause_at_end_does_not_use_station_rule(hass, entry, signed, hass_admin_user):
+    """The extra confirmation sequence is specific to the Station."""
+    player = er.async_get(hass).async_get_or_create("media_player", "cast", "kitchen").entity_id
+    attrs = {"supported_features": 512}
+    hass.states.async_set(player, "idle", attrs)
+    calls = async_mock_service(hass, "media_player", "play_media")
+    await entry.runtime_data.queues.request(
+        Context(user_id=hass_admin_user.id),
+        {"action": "start", "player": player, "track_ids": ["42", "43"]},
+    )
+    playing = {
+        **attrs,
+        "media_duration": 230,
+        "media_content_id": calls[0].data["media_content_id"],
+    }
+    hass.states.async_set(player, "playing", {**playing, "media_position": 229})
+    hass.states.async_set(player, "paused", {**playing, "media_position": 230})
+    hass.states.async_set(player, "paused", {**attrs, "media_position": 0})
+    await hass.async_block_till_done()
+    assert len(calls) == 1

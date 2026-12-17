@@ -162,3 +162,32 @@ async def test_action_in_ha(
     assert {key for key, field in fields.items() if field["required"]} == {"player", "track_id"}
     translations = await async_get_translations(hass, language, "services", {"zvuk"})
     assert translations["component.zvuk.services.play_track.name"] == title
+
+
+async def test_native_stereo_device_gets_exactly_one_call(hass, configured, player):
+    """The logical pair is one registry device even when it has two entries."""
+    first = player.config_entry_id
+    second = MockConfigEntry(domain="sboom_ha")
+    second.add_to_hass(hass)
+    devices = dr.async_get(hass)
+    for entry_id in (first, second.entry_id):
+        pair = devices.async_get_or_create(
+            config_entry_id=entry_id, identifiers={("sber_stereo_pair", "living-room")}
+        )
+    entity = er.async_get(hass).async_get_or_create(
+        "media_player", "sboom_ha", "stereo_living_room", device_id=pair.id
+    )
+    hass.states.async_set(entity.entity_id, "idle")
+    calls = async_mock_service(hass, "sboom_ha", "play_music")
+    external = async_mock_service(hass, "media_player", "play_media")
+    await hass.services.async_call(
+        "zvuk",
+        "play_track",
+        {
+            "player": entity.entity_id,
+            "track_id": "42",
+        },
+        blocking=True,
+    )
+    assert [call.data for call in calls] == [{"device_id": pair.id, "kind": "track", "id": "42"}]
+    assert not external
