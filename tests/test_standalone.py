@@ -1,0 +1,494 @@
+"""Integration boundaries against an isolated HA and a completely stubbed upstream."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from homeassistant.components import media_source, websocket_api
+from homeassistant.components.media_player import BrowseError, MediaPlayerEntityFeature
+from homeassistant.core import Context
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockUser,
+    async_mock_service,
+)
+from yarl import URL
+
+from custom_components.zvuk import stream
+from custom_components.zvuk.access import target
+from custom_components.zvuk.music_account import AccountError
+from custom_components.zvuk.zvuk_personal import PersonalError
+
+from .test_zvuk_personal import data, session
+
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
+
+_AUDIO = (bytes.fromhex("fffb9000") + bytes(413)) * 8805
+_SAMPLE = "sample-value-012345"
+_LIB = {"tracks": ["42"], "artists": [], "releases": [], "history": [], "playlists": []}
+
+
+@pytest.fixture
+async def entry(hass, monkeypatch):
+    cfg = MockConfigEntry(domain="zvuk")
+    cfg.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(cfg.entry_id)
+    rt = cfg.runtime_data
+    private = AsyncMock()
+    private.validate.return_value = "123"
+    private.collection.return_value = _LIB
+    private.profile.return_value = {}
+    private.get_tracks.return_value = [{"id": "42", "title": "Тест", "artists": []}]
+    private.stream.side_effect = lambda tid: (
+        "https://cdn.example/path?secret=hidden",
+        {
+            "id": tid,
+            "title": "Музыка",
+            "artists": ["Артист"],
+            "duration": 230,
+            "cover_url": "https://cdn-image.zvuk.com/art.jpg",
+        },
+    )
+    monkeypatch.setattr(rt.accounts, "_factory", lambda _: private)
+
+    async def download(url, path):
+        await asyncio.to_thread(path.write_bytes, _AUDIO)
+
+    monkeypatch.setattr(stream, "_download", download)
+    monkeypatch.setattr(stream, "get_url", lambda *a, **kw: "http://ha.test:8123")
+    yield cfg
+    if hass.config_entries.async_loaded_entries("zvuk"):
+        assert await hass.config_entries.async_unload(cfg.entry_id)
+        await hass.async_block_till_done()
+
+
+@pytest.fixture
+async def signed(entry, hass_admin_user):
+    return await entry.runtime_data.accounts.connect(hass_admin_user.id, _SAMPLE, "")
+
+
+@pytest.fixture
+def player(hass):
+    entity = er.async_get(hass).async_get_or_create("media_player", "yandex_station", "bedroom")
+    hass.states.async_set(
+        entity.entity_id, "idle", {"supported_features": MediaPlayerEntityFeature.PLAY_MEDIA}
+    )
+    return entity.entity_id
+
+
+async def test_profile_import_ownership_restart_and_rejection(hass, entry, hass_admin_user):
+    manager = entry.runtime_data.accounts
+    owner = hass_admin_user.id
+    legacy = {
+        owner: {"token": _SAMPLE, "profile": "123", "library": _LIB, "shared_entry_id": "foo"}
+    }
+    await manager.legacy.async_save(legacy)
+    assert (await manager.public_status(owner))["can_import"]
+    assert not (await manager.public_status("other"))["can_import"]
+    assert not await manager.store.async_load()
+    with pytest.raises(AccountError):
+        await manager.import_sboom("other", "")
+    state = await manager.import_sboom(owner, "")
+    assert set(state) == {"connected", "expired", "revision"}
+    stored = await manager.store.async_load()
+    assert stored[owner]["library"] == _LIB and "shared_entry_id" not in stored[owner]
+    assert await manager.legacy.async_load() == legacy
+    with pytest.raises(AccountError):
+        await manager.import_sboom(owner, state["revision"])
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert await entry.runtime_data.accounts.status(owner) == state
+    assert hass.data["zvuk_account_api"] is entry.runtime_data.accounts
+
+
+async def test_reject_profile_mismatch(entry, hass_admin_user):
+    manager = entry.runtime_data.accounts
+    await manager.legacy.async_save({hass_admin_user.id: {"token": _SAMPLE, "profile": "999"}})
+    with pytest.raises(AccountError, match="invalid_token"):
+        await manager.import_sboom(hass_admin_user.id, "")
+    assert not await manager.store.async_load()
+
+
+async def test_http_account(entry, hass_admin_user, hass_client):
+    client = await hass_client()
+    request = {"token": _SAMPLE, "revision": ""}
+    response = await client.post("/api/zvuk/account", json={**request, "owner": "other"})
+    assert response.status == 400
+    response = await client.post("/api/zvuk/account", json=request)
+    assert response.status == 200 and _SAMPLE not in await response.text()
+    assert (await entry.runtime_data.accounts.status(hass_admin_user.id))["connected"]
+    assert not (await entry.runtime_data.accounts.status("other"))["connected"]
+
+
+async def test_ws_capabilities_and_isolation(
+    hass, entry, hass_admin_user, hass_ws_client, monkeypatch
+):
+    client = await hass_ws_client()
+
+    async def send(command, **fields):
+        await client.send_json_auto_id({"type": f"zvuk/{command}", **fields})
+        return await client.receive_json()
+
+    assert (await send("capabilities"))["result"] == {
+        "version": 1,
+        "ready": True,
+        "features": ["music", "catalogue", "account", "stream"],
+    }
+    lookup = AsyncMock(return_value={"tracks": [{"id": "42"}]})
+    monkeypatch.setattr(entry.runtime_data.catalogue, "search", lookup)
+    assert (await send("search", query="Тест"))["result"] == {"tracks": [{"id": "42"}]}
+    assert not (await send("account", action="status", owner="other"))["success"]
+    assert not (await send("account", action="_stream", content_id="42"))["success"]
+    assert not (await send("account", action="status"))["result"]["connected"]
+    manager = entry.runtime_data.accounts
+    await manager.legacy.async_save({hass_admin_user.id: {"token": _SAMPLE, "profile": "123"}})
+    assert (await send("account", action="status"))["result"]["can_import"]
+    assert (await send("account", action="import_sboom", revision=""))["result"]["connected"]
+    assert (await send("music", action="library"))["result"]["tracks"][0]["id"] == "42"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert "zvuk_account_api" not in hass.data
+    assert (await send("capabilities"))["result"] == {"version": 1, "ready": False, "features": []}
+    assert not (await send("account", action="status"))["success"]
+    assert not (await send("search", query="Тест"))["success"]
+    await client.close()
+
+
+async def test_options_login(hass, entry, hass_admin_user):
+    with websocket_api.current_connection.set(SimpleNamespace(user=hass_admin_user)):
+        options = hass.config_entries.options
+        menu = await options.async_init(entry.entry_id)
+        assert menu["type"] == FlowResultType.MENU
+        form = await options.async_configure(menu["flow_id"], {"next_step_id": "connect"})
+        assert form["type"] == FlowResultType.FORM
+        result = await options.async_configure(form["flow_id"], {"token": _SAMPLE})
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert _SAMPLE not in repr((result, entry.data, entry.options))
+        assert (await entry.runtime_data.accounts.status(hass_admin_user.id))["connected"]
+
+
+async def test_dispatch_http_range_expiry_and_revocation(
+    hass, entry, hass_admin_user, signed, player, hass_client_no_auth
+):
+    web = await hass_client_no_auth()
+    calls = async_mock_service(hass, "media_player", "play_media")
+    context = Context(user_id=hass_admin_user.id)
+    await hass.services.async_call(
+        "zvuk", "play_track", {"player": player, "track_id": "42"}, context=context, blocking=True
+    )
+    assert len(calls) == 1 and calls[0].context.id == context.id
+    request = calls[0].data
+    assert request["entity_id"] == player and request["media_content_type"] == "stream.mp3"
+    assert request["extra"]["metadata"]["artist"] == "Артист"
+    assert _SAMPLE not in repr(request) and "cdn.example" not in repr(request)
+    url = URL(request["media_content_id"])
+    path = url.raw_path_qs
+    head = await web.head(path)
+    assert head.status == 200 and head.content_length == len(_AUDIO)
+    response = await web.get(path, headers={"Range": "bytes=3-5"})
+    assert response.status == 206 and await response.read() == _AUDIO[3:6]
+    assert response.headers["Content-Type"] == "audio/mpeg"
+    assert (await web.get(path, headers={"Range": "bytes=90000000-"})).status == 416
+    assert (await web.get(url.path)).status == 404
+    ticket = entry.runtime_data.streams.tickets[url.query["ticket"]]
+    ticket.expires = 0
+    assert (await web.get(path)).status == 404
+    changed = []
+    disconnect = async_dispatcher_connect(hass, "zvuk_account_changed", changed.append)
+    await entry.runtime_data.accounts.request(
+        context.user_id, {"action": "disconnect", "revision": signed["revision"]}
+    )
+    await hass.async_block_till_done()
+    disconnect()
+    assert changed == [context.user_id] and not entry.runtime_data.queues.active
+
+
+async def test_player_permissions_and_automation(hass, entry, hass_admin_user, player, signed):
+    calls = async_mock_service(hass, "media_player", "play_media")
+    msg = {"player": player, "track_id": "42"}
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call("zvuk", "play_track", msg, blocking=True)
+    other = MockUser().add_to_hass(hass)
+    other.mock_policy({"entities": {"all": {"read": True, "control": False}}})
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            "zvuk", "play_track", msg, context=Context(user_id=other.id), blocking=True
+        )
+    rt = entry.runtime_data
+    ctx = Context(user_id=hass_admin_user.id)
+    destination = await target(hass, ctx, player)
+    await rt.accounts.authorize(ctx.user_id, signed["revision"], destination)
+    another = MockUser(is_owner=True).add_to_hass(hass)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            "zvuk", "play_track", msg, context=Context(user_id=another.id), blocking=True
+        )
+    assert not calls
+    await hass.services.async_call("zvuk", "play_track", msg, blocking=True)
+    assert len(calls) == 1 and calls[0].context.user_id == ctx.user_id
+    status = await rt.accounts.status(ctx.user_id)
+    await rt.accounts.authorize(ctx.user_id, status["revision"], None)
+    assert not rt.streams.tickets
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call("zvuk", "play_track", msg, blocking=True)
+
+
+async def test_target_change_during_preparation_fails_closed(
+    hass, entry, hass_admin_user, player, signed, monkeypatch
+):
+    calls = async_mock_service(hass, "media_player", "play_media")
+    original = stream._download
+
+    async def race(url, path):
+        await original(url, path)
+        hass.states.async_set(player, "unavailable")
+
+    monkeypatch.setattr(stream, "_download", race)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            "zvuk",
+            "play_track",
+            {"player": player, "track_id": "42"},
+            context=Context(user_id=hass_admin_user.id),
+            blocking=True,
+        )
+    assert not calls and not entry.runtime_data.streams.tickets
+
+
+async def test_queue_and_external_takeover(hass, entry, hass_admin_user, player, signed):
+    calls = async_mock_service(hass, "media_player", "play_media")
+    ctx = Context(user_id=hass_admin_user.id)
+    q = entry.runtime_data.queues
+    started = await q.request(
+        ctx, {"player": player, "action": "start", "track_ids": ["42", "43", "44"]}
+    )
+    other = MockUser(is_owner=True).add_to_hass(hass)
+    assert not (await q.request(Context(user_id=other.id), {"player": player, "action": "status"}))[
+        "track_ids"
+    ]
+    assert (
+        await q.request(
+            ctx,
+            {
+                "player": player,
+                "action": "move",
+                "index": 1,
+                "to_index": 2,
+                "revision": started["revision"],
+            },
+        )
+    )["track_ids"] == ["42", "44", "43"]
+    with pytest.raises(AccountError):
+        await q.request(ctx, {"player": player, "action": "next", "revision": started["revision"]})
+    attrs = {
+        "supported_features": 512,
+        "media_content_id": calls[0].data["media_content_id"],
+        "media_position": 229,
+    }
+    for state in ("playing", "idle", "idle"):
+        hass.states.async_set(player, state, attrs, force_update=True)
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and q.active[player].index == 1
+    hass.states.async_set(player, "playing", {**attrs, "media_content_id": "from-another-source"})
+    hass.states.async_set(player, "idle", attrs)
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and player not in q.active
+
+
+async def test_media_browser_trusted_identity_only(hass, entry, hass_admin_user, player, signed):
+    source = "media-source://zvuk"
+    with websocket_api.current_connection.set(SimpleNamespace(user=hass_admin_user)):
+        root = await media_source.async_browse_media(hass, source)
+        assert any(node.identifier == "favorites" for node in root.children)
+        fav = await media_source.async_browse_media(hass, source + "/favorites")
+        assert fav.children[0].media_content_id == source + "/track/42"
+        playable = await media_source.async_resolve_media(hass, source + "/track/42", player)
+        assert playable.mime_type == "audio/mpeg" and _SAMPLE not in playable.url
+    with pytest.raises(BrowseError):
+        await media_source.async_browse_media(hass, source + "/favorites")
+    with pytest.raises(media_source.Unresolvable):
+        await media_source.async_resolve_media(hass, source + "/track/42", player)
+
+
+async def test_stream_query_track_identity_and_metadata():
+    rows = [{"id": "42", "title": "Трек", "stream": {"high": "https://cdn.example/track.mp3"}}]
+    async with session(data(mediaContents=rows)) as (client, calls):
+        url, metadata = await client.stream("42")
+        assert url.endswith(".mp3") and "https://" not in repr(metadata)
+    async with session(data(mediaContents=rows)) as (client, calls):
+        with pytest.raises(PersonalError):
+            await client.stream("51")
+
+
+@pytest.mark.parametrize(
+    "outcome", ["success", "failed", "switched", "uncertain", "no_confirmation"]
+)
+async def test_transfer_requires_confirmation_and_fresh_source(
+    hass, entry, player, hass_admin_user, signed, outcome, monkeypatch
+):
+    """Do not interrupt the source when the new player or old session is uncertain."""
+    rt = entry.runtime_data
+    ctx = Context(user_id=hass_admin_user.id)
+    other = er.async_get(hass).async_get_or_create("media_player", "cast", "kitchen").entity_id
+    features = (
+        MediaPlayerEntityFeature.PLAY_MEDIA
+        | MediaPlayerEntityFeature.STOP
+        | MediaPlayerEntityFeature.SEEK
+    )
+    attrs = {"supported_features": features}
+    hass.states.async_set(other, "idle", attrs)
+    calls = []
+
+    async def play(call):
+        address = call.data["entity_id"]
+        calls.append(("play", address))
+        if address == other:
+            assert call.data["media_content_type"] == "music"
+            if outcome == "failed":
+                raise ServiceValidationError("Плеер недоступен.")
+            if outcome == "switched":
+                hass.states.async_set(player, "playing", {**attrs, "media_content_id": "manual"})
+            if outcome == "no_confirmation":
+                return
+        hass.states.async_set(
+            address,
+            "playing",
+            {
+                **attrs,
+                "media_content_id": call.data["media_content_id"],
+                "media_position": 15,
+            },
+        )
+
+    async def stop(call):
+        calls.append(("stop", call.data["entity_id"]))
+        if outcome == "uncertain":
+            raise ServiceValidationError("Ответ потерян.")
+        hass.states.async_set(call.data["entity_id"], "idle", attrs)
+
+    async def seek(call):
+        calls.append(("seek", call.data["entity_id"], call.data["seek_position"]))
+
+    for name, handler in (("play_media", play), ("media_stop", stop), ("media_seek", seek)):
+        hass.services.async_register("media_player", name, handler)
+    start = await rt.queues.request(
+        ctx, {"player": player, "action": "start", "track_ids": ["42", "43"]}
+    )
+    if outcome == "no_confirmation":
+        monkeypatch.setattr(rt.queues, "_wait_state", AsyncMock(side_effect=TimeoutError))
+    msg = {
+        "action": "transfer",
+        "player": player,
+        "destination": other,
+        "revision": start["revision"],
+    }
+    if outcome == "success":
+        result = await rt.queues.request(ctx, msg)
+        assert result["track_ids"] == ["42", "43"] and result["revision"] != start["revision"]
+        await hass.async_block_till_done()
+        assert player not in rt.queues.active and other in rt.queues.active
+        assert calls == [("play", player), ("play", other), ("seek", other, 15), ("stop", player)]
+    else:
+        reason = "transfer_uncertain" if outcome == "uncertain" else "transfer_unconfirmed"
+        with pytest.raises(AccountError, match=reason):
+            await rt.queues.request(ctx, msg)
+        if outcome != "uncertain":
+            assert calls == [("play", player), ("play", other)]
+        else:
+            assert sum(item[0] == "stop" for item in calls) == 1
+
+
+async def test_short_preview_rejected_before_playback(
+    hass, entry, player, hass_admin_user, signed, monkeypatch
+):
+    async def preview(url, path):
+        await asyncio.to_thread(path.write_bytes, _AUDIO[: 417 * 460])
+
+    monkeypatch.setattr(stream, "_download", preview)
+    calls = async_mock_service(hass, "media_player", "play_media")
+    with pytest.raises(ServiceValidationError) as error:
+        await hass.services.async_call(
+            "zvuk",
+            "play_track",
+            {"player": player, "track_id": "42"},
+            context=Context(user_id=hass_admin_user.id),
+            blocking=True,
+        )
+    assert error.value.translation_key == "short_stream"
+    assert not calls and not entry.runtime_data.streams.tickets
+
+
+async def test_personal_actions_cannot_use_another_profile(hass, entry, signed, hass_admin_user):
+    ctx = Context(user_id=hass_admin_user.id)
+    counts = await hass.services.async_call(
+        "zvuk", "library_counts", {}, context=ctx, return_response=True, blocking=True
+    )
+    assert counts == {"tracks": 1, "artists": 0, "playlists": 0, "releases": 0, "history": 0}
+    other = MockUser(is_owner=True).add_to_hass(hass)
+    for service in ("favorite", "hide"):
+        fields = {"enabled": True, "track_id": "42"}
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                "zvuk", service, fields, context=Context(user_id=other.id), blocking=True
+            )
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call("zvuk", service, fields, blocking=True)
+        await hass.services.async_call("zvuk", service, fields, context=ctx, blocking=True)
+    mock = entry.runtime_data.accounts._clients[ctx.user_id][0]
+    mock.set_collection.assert_awaited_once_with("track", "42", True)
+    mock.set_hidden.assert_awaited_once_with("track", "42", True)
+
+
+async def test_browser_ws_uses_authenticated_profile(hass, entry, signed, hass_ws_client):
+    client = await hass_ws_client()
+    await client.send_json_auto_id(
+        {"type": "media_source/browse_media", "media_content_id": "media-source://zvuk/favorites"}
+    )
+    response = await client.receive_json()
+    assert response["success"]
+    assert response["result"]["children"][0]["media_content_id"] == "media-source://zvuk/track/42"
+    await client.close()
+
+
+async def test_queue_ws_revision(hass, entry, signed, player, hass_ws_client):
+    client = await hass_ws_client()
+    calls = async_mock_service(hass, "media_player", "play_media")
+
+    async def run(action, **fields):
+        await client.send_json_auto_id(
+            {"type": "zvuk/queue", "player": player, "action": action, **fields}
+        )
+        return await client.receive_json()
+
+    empty = {"track_ids": [], "index": -1, "revision": "", "personal": False}
+    assert (await run("status"))["result"] == empty
+    result = (await run("start", track_ids=["42"]))["result"]
+    result = (await run("enqueue", track_ids=["43"], revision=result["revision"]))["result"]
+    assert result["track_ids"] == ["42", "43"]
+    assert not (await run("next", revision="old"))["success"]
+    assert (await run("clear", revision=result["revision"]))["result"] == empty
+    assert len(calls) == 1
+    await client.close()
+
+
+async def test_manual_stop_does_not_restart_queue(hass, entry, player, signed, hass_admin_user):
+    calls = async_mock_service(hass, "media_player", "play_media")
+    manager = entry.runtime_data.queues
+    await manager.request(
+        Context(user_id=hass_admin_user.id),
+        {"action": "start", "player": player, "track_ids": ["42", "43"]},
+    )
+    attrs = {
+        "supported_features": 512,
+        "media_content_id": calls[0].data["media_content_id"],
+        "media_position": 4,
+    }
+    hass.states.async_set(player, "playing", attrs)
+    hass.states.async_set(player, "idle", attrs)
+    await hass.async_block_till_done()
+    assert len(calls) == 1 and player not in manager.active

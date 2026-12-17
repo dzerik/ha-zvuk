@@ -1,0 +1,420 @@
+"""One private playback queue per confirmed external HA output."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from time import monotonic
+from uuid import uuid4
+
+from homeassistant.components.media_player import MediaPlayerEntityFeature
+from homeassistant.core import Context, callback
+from homeassistant.helpers.event import async_track_state_change_event
+
+from .access import Target, target
+from .music_account import AccountError
+from .stream import Ticket
+
+
+@dataclass(slots=True)
+class Queue:
+    """Track list and the exact profile and stream that own the current session."""
+
+    tracks: list[str]
+    index: int
+    ticket: Ticket
+    personal: bool
+    transcode: bool
+    revision: str = field(default_factory=lambda: uuid4().hex)
+    unsubscribe: Callable[[], None] = field(init=False, repr=False)
+    started: float | None = None
+    position: float = 0.0
+
+    def snapshot(self):
+        """Project explicit public fields, keeping the player capability private."""
+        return {
+            "track_ids": self.tracks.copy(),
+            "index": self.index,
+            "revision": self.revision,
+            "personal": self.personal,
+        }
+
+
+def _metadata(track):
+    title = track.get("title") or "Звук"
+    artist = ", ".join(track.get("artists", []))
+    data = {"metadataType": 3, "title": title, "artist": artist, "subtitle": artist}
+    if cover := track.get("cover_url"):
+        data["images"] = [{"url": cover}]
+        data["imageUrl"] = cover
+    if duration := track.get("duration"):
+        data["duration"] = duration
+    return data
+
+
+class Queues:
+    """Serialize explicit commands and ignore repeated or stale completion events."""
+
+    def __init__(self, hass, streams):
+        self.hass = hass
+        self.streams = streams
+        self.streams.on_discard = self._discarded
+        self.active: dict[str, Queue] = {}
+        self._locks = [asyncio.Lock() for _ in range(32)]
+
+    def _discarded(self, ticket):
+        if ticket.destination:
+            player = ticket.destination.entity_id
+            q = self.active.get(player)
+            if q and q.ticket is ticket:
+                self._remove(player, revoke=False)
+
+    def _remove(self, player, *, revoke=True):
+        if q := self.active.pop(player, None):
+            q.unsubscribe()
+            if revoke:
+                self.streams.discard(q.ticket.key)
+
+    def detach(self, owner):
+        """Cancel continuation when a profile is revoked or replaced."""
+        for player, q in list(self.active.items()):
+            if owner == q.ticket.owner:
+                self._remove(player)
+
+    def close(self):
+        """Unsubscribe all state listeners."""
+        for player in list(self.active):
+            self._remove(player)
+
+    async def request(self, context, msg, *, completed=None, grant=None):
+        """Handle a user command, or advance once from the exact prior session."""
+        player = msg["player"]
+        if msg["action"] == "transfer":
+            return await self._transfer(context, msg)
+        async with self._locks[hash(player) % len(self._locks)]:
+            destination = await target(self.hass, context, player)
+            if destination.native or not context.user_id:
+                raise AccountError("invalid_player")
+            user = context.user_id
+            q = self.active.get(player)
+            if completed is not None and (
+                q is not completed or self.hass.states.get(player).state != "idle"
+            ):
+                return None
+            mine = q and q.ticket.owner == user and q.ticket.destination == destination
+            action = msg["action"]
+            if action == "status":
+                return (
+                    q.snapshot()
+                    if mine
+                    else {
+                        "track_ids": [],
+                        "index": -1,
+                        "revision": "",
+                        "personal": False,
+                    }
+                )
+            if action in ("start", "personal"):
+                state = await self.streams.accounts.status(user)
+                if not state["connected"]:
+                    raise AccountError("not_connected")
+                revision = state["revision"]
+                if grant and grant != (destination, revision):
+                    raise AccountError("account_changed")
+                personal = action == "personal"
+                ids = (
+                    await self._flow(user, revision) if personal else list(msg.get("track_ids", []))
+                )
+                index = msg.get("index", 0)
+                transcode = msg.get("transcode", False)
+            else:
+                if not mine or msg.get("revision") != q.revision:
+                    raise AccountError("queue_changed")
+                if action == "clear":
+                    self._remove(player, revoke=False)
+                    return {"track_ids": [], "index": -1, "revision": "", "personal": False}
+                if action in ("enqueue", "move", "remove"):
+                    return self._edit(q, msg)
+                revision, personal, transcode = q.ticket.revision, q.personal, q.transcode
+                ids = q.tracks.copy()
+                index = q.index + (1 if action == "next" else -1)
+                if action == "select":
+                    index = msg.get("index", -1)
+                if index == len(ids) and personal and action == "next":
+                    more = await self._flow(user, revision)
+                    ids = [i for i in more if i != ids[-1]]
+                    index = 0
+            if not 0 <= index < len(ids) <= 2000:
+                raise AccountError("invalid_args")
+            if completed is not None and self.active.get(player) is not completed:
+                return None
+            ticket = await self.streams.prepare(
+                user,
+                revision,
+                destination,
+                ids[index],
+                transcode=transcode,
+            )
+            try:
+                if completed is not None and (
+                    self.active.get(player) is not completed
+                    or self.hass.states.get(player).state != "idle"
+                ):
+                    raise AccountError("queue_changed")
+                await self._send(context, destination, ticket)
+                if ticket.key not in self.streams.tickets:
+                    raise AccountError("account_changed")
+            except BaseException:
+                self.streams.discard(ticket.key)
+                raise
+            return self._attach(player, Queue(ids, index, ticket, personal, transcode))
+
+    def _attach(self, player, queue):
+        self._remove(player)
+        self.active[player] = queue
+
+        @callback
+        def changed(event):
+            self._observe(player, queue, event.data["new_state"])
+
+        queue.unsubscribe = async_track_state_change_event(self.hass, player, changed)
+        state = self.hass.states.get(player)
+        if state and state.attributes.get("media_content_id") == queue.ticket.url:
+            self._observe(player, queue, state)
+        return queue.snapshot()
+
+    def _playing(self, player, ticket):
+        state = self.hass.states.get(player)
+        return bool(
+            state
+            and state.state == "playing"
+            and state.attributes.get("media_content_id") == ticket.url
+            and ticket.key in self.streams.tickets
+        )
+
+    async def _wait_state(self, player, condition):
+        event = asyncio.Event()
+
+        @callback
+        def changed(_):
+            if condition():
+                event.set()
+
+        unsubscribe = async_track_state_change_event(self.hass, player, changed)
+        try:
+            if not condition():
+                async with asyncio.timeout(8):
+                    await event.wait()
+            if not condition():
+                raise TimeoutError
+        finally:
+            unsubscribe()
+
+    async def _transfer(self, context, msg):
+        source, player = msg["player"], msg.get("destination")
+        if not player or source == player or not context.user_id:
+            raise AccountError("invalid_player")
+        # Always acquire locks in the same order, including for opposite transfers.
+        async with AsyncExitStack() as stack:
+            for index in sorted({hash(key) % len(self._locks) for key in (player, source)}):
+                await stack.enter_async_context(self._locks[index])
+            origin = await target(self.hass, context, source)
+            destination = await target(self.hass, context, player)
+            q = self.active.get(source)
+            if (
+                not q
+                or q.ticket.owner != context.user_id
+                or q.ticket.destination != origin
+                or q.revision != msg.get("revision")
+                or not self._playing(source, q.ticket)
+            ):
+                raise AccountError("queue_changed")
+            if (
+                origin.native
+                or destination.native
+                or player in self.active
+                or origin.device_id
+                and origin.device_id == destination.device_id
+                or not self.hass.states.get(source).attributes.get("supported_features", 0)
+                & MediaPlayerEntityFeature.STOP
+                or not self.hass.services.has_service("media_player", "media_stop")
+            ):
+                raise AccountError("invalid_player")
+
+            ticket = await self.streams.prepare(
+                context.user_id,
+                q.ticket.revision,
+                destination,
+                q.tracks[q.index],
+                transcode=q.transcode,
+            )
+            if self.active.get(source) is not q or not self._playing(source, q.ticket):
+                self.streams.discard(ticket.key)
+                raise AccountError("queue_changed")
+            try:
+                await self._send(context, destination, ticket)
+                await self._wait_state(player, lambda: self._playing(player, ticket))
+                await self._check_transfer(context, origin, q, destination, ticket)
+                old = self.hass.states.get(source)
+                new = self.hass.states.get(player)
+                position = old.attributes.get("media_position")
+                if (
+                    isinstance(position, (int, float))
+                    and position > 0
+                    and new.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.SEEK
+                    and self.hass.services.has_service("media_player", "media_seek")
+                ):
+                    measured = old.attributes.get("media_position_updated_at")
+                    if isinstance(measured, datetime) and measured.tzinfo:
+                        position += max(0, (datetime.now(UTC) - measured).total_seconds())
+                    await self.hass.services.async_call(
+                        "media_player",
+                        "media_seek",
+                        {
+                            "entity_id": player,
+                            "seek_position": position,
+                        },
+                        blocking=True,
+                        context=context,
+                    )
+                    await self._check_transfer(context, origin, q, destination, ticket)
+            except Exception:
+                # The destination may already be playing: leave its ticket valid.
+                raise AccountError("transfer_unconfirmed") from None
+            try:
+                await self.hass.services.async_call(
+                    "media_player",
+                    "media_stop",
+                    {
+                        "entity_id": source,
+                    },
+                    blocking=True,
+                    context=context,
+                )
+                await self._wait_state(
+                    source,
+                    lambda: bool(
+                        (current := self.hass.states.get(source))
+                        and current.state in ("idle", "off", "standby")
+                    ),
+                )
+                if not self._playing(player, ticket):
+                    raise AccountError("transfer_uncertain")
+            except Exception:
+                # Never retry a stop when the player may have switched sessions.
+                if self.active.get(source) is q:
+                    self._remove(source, revoke=False)
+                raise AccountError("transfer_uncertain") from None
+            self._remove(source)
+            return self._attach(
+                player, Queue(q.tracks.copy(), q.index, ticket, q.personal, q.transcode)
+            )
+
+    async def _check_transfer(self, context, origin, q, destination, ticket):
+        source, player = origin.entity_id, destination.entity_id
+        if (
+            await target(self.hass, context, player) != destination
+            or await target(self.hass, context, source) != origin
+            or self.active.get(source) is not q
+            or not self._playing(source, q.ticket)
+            or not self._playing(player, ticket)
+        ):
+            raise AccountError("queue_changed")
+
+    async def _flow(self, owner, revision):
+        result = await self.streams.accounts.request(
+            owner, {"action": "flow", "revision": revision}
+        )
+        return [str(track["id"]) for track in result["tracks"]]
+
+    async def _send(self, context, destination: Target, ticket):
+        player = destination.entity_id
+        if await target(self.hass, context, player) != destination:
+            raise AccountError("invalid_player")
+        if ticket.key not in self.streams.tickets:
+            raise AccountError("account_changed")
+        await self.hass.services.async_call(
+            "media_player",
+            "play_media",
+            {
+                "entity_id": player,
+                "media_content_id": ticket.url,
+                "media_content_type": "stream.mp3"
+                if destination.platform == "yandex_station"
+                else "music",
+                "extra": {"metadata": _metadata(ticket.track)},
+            },
+            blocking=True,
+            context=context,
+        )
+
+    @staticmethod
+    def _edit(q, msg):
+        ids = q.tracks
+        if msg["action"] == "enqueue":
+            items = msg.get("track_ids", [])
+            if not items or len(ids) + len(items) > 2000:
+                raise AccountError("invalid_args")
+            ids.extend(items)
+        else:
+            index, dest = msg.get("index", -1), msg.get("to_index", -1)
+            if not q.index < index < len(ids):
+                raise AccountError("invalid_args")
+            if msg["action"] == "move":
+                if not q.index < dest < len(ids):
+                    raise AccountError("invalid_args")
+                ids.insert(dest, ids.pop(index))
+            else:
+                ids.pop(index)
+        q.revision = uuid4().hex
+        return q.snapshot()
+
+    def _observe(self, player, q, state):
+        if self.active.get(player) is not q:
+            return
+        if state is None or state.state in ("off", "unavailable", "unknown"):
+            self._remove(player)
+            return
+        content = state.attributes.get("media_content_id")
+        if content and content != q.ticket.url:
+            self._remove(player)
+        elif state.state == "playing":
+            if content != q.ticket.url:
+                q.started = None
+                return
+            measured = state.attributes.get("media_position")
+            if isinstance(measured, (int, float)):
+                q.position = measured
+                updated = state.attributes.get("media_position_updated_at")
+                if isinstance(updated, datetime) and updated.tzinfo:
+                    q.position += max(0, (datetime.now(UTC) - updated).total_seconds())
+                q.started = monotonic()
+            elif q.started is None:
+                q.started = monotonic()
+        elif state.state in ("paused", "buffering") and q.started is not None:
+            q.position += monotonic() - q.started
+            q.started = None
+        elif state.state == "idle" and q.started is not None:
+            elapsed = q.position + monotonic() - q.started
+            q.started = None
+            # An early stop must not restart the player's queue.
+            duration = q.ticket.track["duration"]
+            if elapsed < duration - min(4, duration * 0.1):
+                self._remove(player)
+            elif q.index + 1 < len(q.tracks) or q.personal:
+                self.hass.async_create_task(self._advance(player, q))
+
+    async def _advance(self, player, queue):
+        try:
+            await self.request(
+                Context(user_id=queue.ticket.owner),
+                {"player": player, "action": "next", "revision": queue.revision},
+                completed=queue,
+            )
+        except Exception:
+            # No retries or alternate targets when ownership or playback is uncertain.
+            if self.active.get(player) is queue:
+                self._remove(player)

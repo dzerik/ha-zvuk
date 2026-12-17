@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Zvuk",
-        "description": "Add the Play track action? Playback requires a speaker or stereo pair in SBoom. The speaker uses its own Zvuk account."
+        "description": "Add the Zvuk catalogue and playback actions? Connect your streaming profile in integration options. SBoom speakers use their own account."
       }
     },
     "abort": {
@@ -13,17 +13,68 @@
   "services": {
     "play_track": {
       "name": "Play track",
-      "description": "Play a Zvuk track by ID on the selected SBoom device.",
+      "description": "Play a Zvuk track by ID via SBoom or stream it to another player.",
       "fields": {
         "player": {
           "name": "Player",
-          "description": "Select a speaker or stereo pair in SBoom."
+          "description": "Select one available player."
         },
         "track_id": {
           "name": "Track ID",
           "description": "The number at the end of a link such as zvuk.com/track/33956259."
+        },
+        "transcode": {
+          "name": "Transcode to 192 kbps MP3",
+          "description": "Only for external players with format limitations. Requires FFmpeg."
         }
       }
+    },
+    "play_queue": {
+      "name": "Play queue",
+      "description": "Play a list of tracks on one external player.",
+      "fields": {
+        "player": {
+          "name": "Player",
+          "description": "Select one available player."
+        },
+        "transcode": {
+          "name": "Transcode to 192 kbps MP3",
+          "description": "Only for external players with format limitations. Requires FFmpeg."
+        },
+        "track_ids": {
+          "name": "Track IDs"
+        }
+      }
+    },
+    "favorite": {
+      "name": "Set favorite",
+      "description": "Add or remove a track in your collection.",
+      "fields": {
+        "track_id": {
+          "name": "Track ID",
+          "description": "The number at the end of a link such as zvuk.com/track/33956259."
+        },
+        "enabled": {
+          "name": "Enable"
+        }
+      }
+    },
+    "hide": {
+      "name": "Hide or restore track",
+      "description": "Update your hidden tracks.",
+      "fields": {
+        "track_id": {
+          "name": "Track ID",
+          "description": "The number at the end of a link such as zvuk.com/track/33956259."
+        },
+        "enabled": {
+          "name": "Enable"
+        }
+      }
+    },
+    "library_counts": {
+      "name": "My library counts",
+      "description": "Refresh the collection and return counts for the current user."
     }
   },
   "exceptions": {
@@ -34,7 +85,93 @@
       "message": "The SBoom playback action is unavailable. Check your SBoom integration."
     },
     "invalid_player": {
-      "message": "Select an available SBoom speaker or stereo pair."
+      "message": "Select an available player. Queues and transcoding require an external player."
+    },
+    "unauthorized": {
+      "message": "Sign in to Home Assistant with your own account."
+    },
+    "cannot_connect": {
+      "message": "Cannot complete this action. Check the connection."
+    },
+    "invalid_token": {
+      "message": "Check your Zvuk token."
+    },
+    "not_connected": {
+      "message": "Connect your Zvuk account. For unattended playback, authorize a player in options."
+    },
+    "account_changed": {
+      "message": "The account changed. Reopen options."
+    },
+    "entry_in_use": {
+      "message": "This player already has a grant."
+    },
+    "expired": {
+      "message": "Sign in to Zvuk again."
+    },
+    "stream_busy": {
+      "message": "Too many concurrent streams."
+    },
+    "invalid_stream": {
+      "message": "No valid MP3 was provided."
+    },
+    "stream_failed": {
+      "message": "Check access to this track and the Home Assistant internal URL."
+    },
+    "transcode_failed": {
+      "message": "Cannot transcode audio. Check FFmpeg."
+    },
+    "zvuk_error": {
+      "message": "The request to Zvuk failed."
+    },
+    "short_stream": {
+      "message": "Only a track preview was available. Check the subscription."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "My Zvuk account",
+        "menu_options": {
+          "connect": "Connect or replace your account",
+          "disconnect": "Disconnect my account",
+          "import_sboom": "Import my profile from SBoom",
+          "automation": "Authorize automation playback"
+        }
+      },
+      "connect": {
+        "title": "Connect or replace your account",
+        "description": "Sign in at zvuk.com and open the [profile](https://zvuk.com/api/tiny/profile). Paste the token value. HA saves it in private storage for the current user. Replacing the account revokes automation access.",
+        "data": {
+          "token": "Zvuk token"
+        }
+      },
+      "disconnect": {
+        "title": "Disconnect my account",
+        "description": "Remove your account from Zvuk and revoke streaming URLs? The old SBoom record will remain."
+      },
+      "import_sboom": {
+        "title": "Import my profile from SBoom",
+        "description": "Confirm the import of your existing authorization and library. Zvuk will verify the profile. The original record stays unchanged."
+      },
+      "automation": {
+        "title": "Authorize automation playback",
+        "description": "Any HA automation without a user can use your profile to play music on this external player only. Leave empty to revoke access.",
+        "data": {
+          "player": "External player"
+        }
+      }
+    },
+    "error": {
+      "invalid_token": "Check your Zvuk token.",
+      "not_connected": "Connect your Zvuk account. For unattended playback, authorize a player in options.",
+      "account_changed": "The account changed. Reopen options.",
+      "entry_in_use": "This player already has a grant.",
+      "invalid_player": "Select an available player. Queues and transcoding require an external player.",
+      "cannot_connect": "Cannot complete this action. Check the connection."
+    },
+    "abort": {
+      "not_loaded": "Enable the Zvuk integration first.",
+      "unauthorized": "Sign in to Home Assistant with your own account."
     }
   }
 }

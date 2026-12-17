@@ -1,0 +1,49 @@
+"""One catalogue, private account manager and playback runtime per loaded entry."""
+
+from __future__ import annotations
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+from .const import DOMAIN
+from .music_account import AccountError, MusicAccounts
+from .queue import Queues
+from .stream import Streams
+from .zvuk_client import ZvukClient
+
+
+class Runtime:
+    """Manage network resources, playback grants and listeners together."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.hass = hass
+        self.catalogue = ZvukClient()
+        self.accounts = MusicAccounts(hass, on_change=self._invalidate)
+        self.streams = Streams(hass, self.accounts)
+        self.queues = Queues(hass, self.streams)
+        self.closed = False
+
+    def _invalidate(self, owner):
+        self.queues.detach(owner)
+        self.streams.revoke(owner)
+        async_dispatcher_send(self.hass, "zvuk_account_changed", owner)
+
+    async def close(self, _event=None):
+        """Stop all background work on unload and shutdown."""
+        if self.closed:
+            return
+        self.closed = True
+        self.hass.data.pop("zvuk_account_api", None)
+        self.queues.close()
+        await self.streams.close()
+        await self.accounts.close()
+        await self.catalogue.aclose()
+        self.hass.data.pop(f"{DOMAIN}.music", None)
+
+
+def runtime(hass: HomeAssistant) -> Runtime:
+    """WS and HTTP remain registered while an entry may be disabled."""
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if not entries or entries[0].runtime_data.closed:
+        raise AccountError("not_loaded")
+    return entries[0].runtime_data

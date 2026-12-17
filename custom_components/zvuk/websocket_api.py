@@ -1,0 +1,262 @@
+"""Authenticated SberStack APIs, also usable independently of the panel."""
+
+from __future__ import annotations
+
+import asyncio
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers import config_validation as cv
+
+from .const import DOMAIN
+from .music_account import AccountError, get_accounts
+from .music_library import library_request
+from .runtime import runtime
+from .spoken_catalogue import spoken_request
+from .zvuk_export import export_status, export_track
+
+_ID = vol.All(str, vol.Match(r"^[1-9][0-9]{0,19}\Z"))
+_OFFSET = vol.All(int, vol.Range(min=0, max=100000))
+_QUERY = vol.All(str, vol.Length(min=1, max=200))
+_REVISION = vol.All(str, vol.Length(max=32))
+_INDEX = vol.All(int, vol.Range(min=0, max=1999))
+_TYPES = {
+    "capabilities": {},
+    "search": {
+        vol.Required("query"): _QUERY,
+        vol.Optional("quick"): bool,
+        vol.Optional("limit"): vol.All(int, vol.Range(min=1, max=100)),
+    },
+    "artist": {vol.Required("content_id"): _ID},
+    "release": {vol.Required("content_id"): _ID},
+    "track_meta": {vol.Required("ids"): vol.All([_ID], vol.Length(min=1, max=200))},
+    "music": {
+        vol.Required("action"): vol.In(
+            (
+                "discover",
+                "playlist",
+                "discography",
+                "resolve",
+                "library",
+                "disconnect_library",
+                "sync_library",
+                "spoken_search",
+                "book",
+                "podcast",
+                "radio",
+            )
+        ),
+        vol.Optional("query"): _QUERY,
+        vol.Optional("content_id"): _ID,
+        vol.Optional("offset"): _OFFSET,
+        vol.Optional("cursor"): vol.Any(None, vol.All(str, vol.Length(max=2048))),
+        vol.Optional("url"): vol.All(str, vol.Length(max=2048)),
+        vol.Optional("section"): vol.In(("favorites", "history", "playlists")),
+        vol.Optional("collection"): dict,
+        vol.Optional("revision"): _REVISION,
+        vol.Optional("kind"): vol.In(("artist", "track", "wave")),
+        vol.Optional("seed"): _ID,
+        vol.Optional("energy"): vol.Any(int, float),
+        vol.Optional("mood"): vol.Any(int, float),
+        vol.Optional("popular"): vol.Any(int, None),
+    },
+    "account": {
+        vol.Required("action"): vol.In(
+            (
+                "status",
+                "import_sboom",
+                "sync",
+                "disconnect",
+                "recommendations",
+                "playlists",
+                "playlist",
+                "create",
+                "rename",
+                "add",
+                "update",
+                "delete",
+                "profile",
+                "statistics",
+                "membership",
+                "favorite",
+                "hide",
+                "hidden",
+                "episodes",
+                "podcasts",
+                "visibility",
+                "export",
+                "flow",
+                "lyrics",
+            )
+        ),
+        vol.Optional("kind"): vol.In(("track", "artist", "release", "playlist", "podcast")),
+        vol.Optional("enabled"): bool,
+        vol.Optional("revision"): _REVISION,
+        vol.Optional("content_id"): _ID,
+        vol.Optional("title"): vol.All(str, vol.Length(min=1, max=100)),
+        vol.Optional("track_ids"): vol.All(vol.Length(max=2000), [_ID]),
+        vol.Optional("offset"): _OFFSET,
+        vol.Optional("edit_revision"): vol.All(str, vol.Length(min=64, max=64)),
+    },
+    "queue": {
+        vol.Required("player"): cv.entity_domain("media_player"),
+        vol.Required("action"): vol.In(
+            (
+                "status",
+                "start",
+                "personal",
+                "enqueue",
+                "move",
+                "remove",
+                "clear",
+                "next",
+                "previous",
+                "select",
+                "transfer",
+            )
+        ),
+        vol.Optional("destination"): cv.entity_domain("media_player"),
+        vol.Optional("index"): _INDEX,
+        vol.Optional("to_index"): _INDEX,
+        vol.Optional("track_ids"): vol.All(vol.Length(min=1, max=2000), [_ID]),
+        vol.Optional("revision"): _REVISION,
+        vol.Optional("transcode"): bool,
+    },
+}
+
+
+async def _music(hass, client, owner, msg):
+    action = msg["action"]
+    if action in ("library", "disconnect_library", "sync_library"):
+        accounts = get_accounts(hass)
+        status = await accounts.status(owner)
+        if status["connected"] and action == "library":
+            return await accounts.request(owner, {**msg, "revision": status["revision"]})
+        return await library_request(hass, client, owner, msg)
+    if action in ("spoken_search", "book", "podcast"):
+        return await spoken_request(client, msg)
+    if action == "discover":
+        return await client.get_discover()
+    if action == "radio":
+        return await client.get_radio(
+            msg.get("kind", "wave"),
+            msg.get("seed", ""),
+            msg.get("offset", 0),
+            msg.get("mood", 0.5),
+            msg.get("energy", 0.5),
+            msg.get("popular"),
+        )
+    if action == "resolve":
+        link = await client.resolve_link(msg.get("url", ""))
+        if not link:
+            raise AccountError("invalid_args")
+        kind, _, cid = link
+        if kind != "podcast":
+            try:
+                async with asyncio.timeout(3):
+                    if cards := await client.get_cards(kind, [cid]):
+                        return cards[0]
+            except Exception:
+                pass
+        return {"id": cid, "type": kind, "pt": kind, "title": f"Звук · {cid}"}
+    if not (cid := msg.get("content_id")):
+        raise AccountError("invalid_args")
+    if action == "playlist":
+        return await client.get_playlist(cid, msg.get("offset", 0))
+    return await client.get_discography(cid, msg.get("cursor"))
+
+
+async def _account(hass, user, msg):
+    accounts = get_accounts(hass)
+    owner = user.id
+    action = msg["action"]
+    if action == "status":
+        return await accounts.public_status(owner)
+    if action == "import_sboom":
+        return await accounts.import_sboom(owner, msg.get("revision"))
+    if action == "export":
+        if not user.is_admin:
+            raise AccountError("unauthorized")
+        state = await accounts.status(owner)
+        if not state["connected"] or state["revision"] != msg.get("revision"):
+            raise AccountError("account_changed")
+        return await export_track(hass, msg.get("content_id", ""))
+    result = await accounts.request(owner, msg)
+    if action == "membership" and user.is_admin and msg.get("kind") == "track":
+        result["export"] = await export_status(hass, msg["content_id"])
+    return result
+
+
+async def _dispatch(hass, connection, msg):
+    user = connection.user
+    if not user or not user.is_active or user.system_generated:
+        raise AccountError("unauthorized")
+    command = msg["type"].split("/")[1]
+    if command == "capabilities":
+        ready = bool(hass.config_entries.async_loaded_entries(DOMAIN))
+        return {
+            "version": 1,
+            "ready": ready,
+            "features": ["music", "catalogue", "account", "stream"] if ready else [],
+        }
+    if command == "account":
+        return await _account(hass, user, msg)
+    service = runtime(hass)
+    client = service.catalogue
+    if command == "music":
+        return await _music(hass, client, user.id, msg)
+    if command == "queue":
+        return await service.queues.request(connection.context(msg), msg)
+    if command == "track_meta":
+        return {"tracks": await client.get_tracks(msg["ids"])}
+    if command == "artist":
+        return await client.get_artist(msg["content_id"])
+    if command == "release":
+        return await client.get_release(msg["content_id"])
+    query, limit = msg["query"], msg.get("limit", 8)
+    if msg.get("quick"):
+        data = await client.quick_search(query, limit=limit)
+        if any(data.values()):
+            return data
+    return await client.search(query, limit=limit)
+
+
+async def handle(hass, connection, msg):
+    """Report only fixed errors. Never propagate network or provider exception text."""
+    try:
+        async with asyncio.timeout(110 if msg["type"] == "zvuk/queue" else 45):
+            result = await _dispatch(hass, connection, msg)
+        if result is None:
+            raise AccountError("not_found")
+    except AccountError as error:
+        reason = {
+            "unauthorized": "Нет доступа к действию.",
+            "not_loaded": "Сначала включите интеграцию Zvuk.",
+            "export_unavailable": "Для трека нет разрешённого источника файла.",
+            "export_failed": "Не удалось сохранить аудиофайл в медиатеку HA.",
+            "export_exists": "Файл уже есть в медиатеке HA.",
+            "not_connected": "Подключите личный аккаунт Звука.",
+            "queue_changed": "Очередь изменилась. Обновите список.",
+            "account_changed": "Подключение изменилось. Обновите раздел.",
+            "invalid_player": "Выберите доступный внешний плеер.",
+            "expired": "Снова войдите в Звук.",
+            "short_stream": "Звук предоставил только фрагмент трека. Проверьте подписку.",
+            "transfer_unconfirmed": "Новый плеер не подтвердил трек. Исходный не останавливали. Проверьте оба плеера.",
+            "transfer_uncertain": "Проверьте оба плеера. Остановка не подтверждена.",
+        }.get(str(error), "Звук не подтвердил операцию.")
+        connection.send_error(msg["id"], str(error), reason)
+    except Unauthorized:
+        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+    except Exception:
+        connection.send_error(msg["id"], "zvuk_error", "Не удалось выполнить запрос к Звуку.")
+    else:
+        connection.send_result(msg["id"], result)
+
+
+def register(hass):
+    """Bind distinct validated schemas to a shared error and identity boundary."""
+    for name, fields in _TYPES.items():
+        handler = websocket_api.async_response(handle)
+        schema = {vol.Required("type"): f"zvuk/{name}", **fields}
+        websocket_api.async_register_command(hass, websocket_api.websocket_command(schema)(handler))

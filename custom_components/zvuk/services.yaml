@@ -1,15 +1,45 @@
 play_track:
   fields:
-    player:
+    player: &player
       required: true
       selector:
         entity:
           filter:
             - domain: media_player
-              integration: sboom_ha
-    track_id:
+    track_id: &track_id
       required: true
       example: "33956259"
       selector:
         text:
+    transcode: &transcode
+      required: false
+      default: false
+      selector:
+        boolean:
 
+play_queue:
+  fields:
+    player: *player
+    track_ids:
+      required: true
+      example: '["33956259", "33956260"]'
+      selector:
+        text:
+          multiple: true
+    transcode: *transcode
+
+favorite:
+  fields:
+    track_id: *track_id
+    enabled: &enabled
+      required: true
+      selector:
+        boolean:
+
+hide:
+  fields:
+    track_id: *track_id
+    enabled: *enabled
+
+library_counts:
+  fields: {}
