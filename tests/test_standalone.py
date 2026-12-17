@@ -444,7 +444,9 @@ async def test_transfer_requires_confirmation_and_fresh_source(
         reason = "transfer_uncertain" if outcome == "uncertain" else "transfer_unconfirmed"
         with pytest.raises(AccountError, match=reason):
             await rt.queues.request(ctx, msg)
-        if outcome != "uncertain":
+        if outcome == "switched":
+            assert calls == [("play", player), ("play", other), ("stop", other)]
+        elif outcome != "uncertain":
             assert calls == [("play", player), ("play", other)]
         else:
             assert sum(item[0] == "stop" for item in calls) == 1
@@ -739,3 +741,171 @@ async def test_cast_pause_at_end_does_not_use_station_rule(hass, entry, signed, 
     hass.states.async_set(player, "paused", {**attrs, "media_position": 0})
     await hass.async_block_till_done()
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "native_to_stream",
+        "stream_to_native",
+        "native_to_native",
+        "ignored_seek",
+        "wrong_track",
+        "other_source",
+        "busy",
+        "unseekable",
+        "wrong_provider",
+        "same_group",
+        "ma_mirror",
+        "missing_position",
+        "stale_position",
+        "delayed_start",
+    ],
+)
+async def test_transfer_between_real_ha_targets(
+    hass, entry, player, signed, hass_admin_user, route, monkeypatch
+):
+    from homeassistant.helpers import device_registry as dr
+
+    manager = entry.runtime_data.queues
+    ctx = Context(user_id=hass_admin_user.id)
+    flags = MediaPlayerEntityFeature
+
+    def native(name):
+        config = MockConfigEntry(domain="sboom_ha")
+        config.add_to_hass(hass)
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=config.entry_id, identifiers={("sboom_ha", name)}
+        )
+        entity = er.async_get(hass).async_get_or_create(
+            "media_player", "sboom_ha", name, device_id=device.id, config_entry=config
+        )
+        return entity.entity_id, device.id
+
+    left, _ = native("one")
+    right, right_device = native("two")
+    for entity in (left, right):
+        hass.states.async_set(entity, "idle", {"supported_features": flags.SEEK | flags.PAUSE})
+    source = player if route == "stream_to_native" else left
+    dest = (
+        right
+        if route in ("stream_to_native", "native_to_native", "wrong_track", "same_group")
+        else player
+    )
+    events = []
+
+    def report(eid, media, position, **extra):
+        caps = (flags.PAUSE if eid != player else flags.PLAY_MEDIA | flags.STOP) | flags.SEEK
+        if route == "unseekable" and eid == dest:
+            caps &= ~flags.SEEK
+        hass.states.async_set(
+            eid,
+            "playing",
+            {
+                "supported_features": caps,
+                "media_content_id": media,
+                "media_position": position,
+                "media_duration": 230,
+                "provider": "zvuk",
+                "media_source": "MUSIC",
+                **extra,
+            },
+        )
+
+    async def play(call):
+        if call.domain == "sboom_ha":
+            assert call.data["device_id"] == right_device
+            assert call.data["kind"] == "track" and call.data["id"] == "42"
+            report(right, "43" if route == "wrong_track" else "42", 0)
+        else:
+            assert call.data["entity_id"] == player
+            report(player, call.data["media_content_id"], 58 if player == source else 0)
+        if route == "delayed_start":
+            report(source, "42", 63, stereo_pair_active=True, pair_id="pair")
+        events.append("play")
+
+    async def seek(call):
+        assert call.data["entity_id"] == dest
+        assert call.data["seek_position"] == pytest.approx(
+            63 if route == "delayed_start" else 58, abs=1.5
+        )
+        events.append("seek")
+        if route == "other_source":
+            report(source, "999", 1)
+        if route != "ignored_seek":
+            report(
+                dest,
+                hass.states.get(dest).attributes["media_content_id"],
+                call.data["seek_position"],
+            )
+
+    async def stop(call):
+        events.append((call.service, call.data["entity_id"]))
+        hass.states.async_set(
+            call.data["entity_id"], "paused" if call.service == "media_pause" else "idle"
+        )
+
+    for domain, service, handler in [
+        ("sboom_ha", "play_music", play),
+        ("media_player", "play_media", play),
+        ("media_player", "media_seek", seek),
+        ("media_player", "media_pause", stop),
+        ("media_player", "media_stop", stop),
+    ]:
+        hass.services.async_register(domain, service, handler)
+
+    async def check(eid, condition):
+        if not condition():
+            raise TimeoutError
+
+    monkeypatch.setattr(manager, "_wait_state", check)
+    msg = {"action": "transfer", "player": source, "destination": dest}
+    if source == player:
+        q = await manager.request(
+            ctx, {"player": player, "action": "start", "track_ids": ["42", "43"]}
+        )
+        msg["revision"] = q["revision"]
+    else:
+        report(left, "42", 58, provider="other" if route == "wrong_provider" else "zvuk")
+        msg["track_id"] = "42"
+    if route == "busy":
+        report(dest, "private", 30)
+    if route == "same_group":
+        report(left, "42", 58, stereo_pair_active=True)
+    if route == "ma_mirror":
+        alias = (
+            er.async_get(hass)
+            .async_get_or_create("media_player", "music_assistant", left)
+            .entity_id
+        )
+        hass.states.async_set(alias, "idle", {"supported_features": flags.PLAY_MEDIA | flags.SEEK})
+        msg["destination"] = alias
+    if route == "missing_position":
+        report(left, "42", None)
+    if route == "stale_position":
+        report(left, "42", 231)
+    events.clear()
+    if route in ("native_to_stream", "native_to_native", "stream_to_native", "delayed_start"):
+        await manager.request(ctx, msg)
+        assert events == [
+            "play",
+            "seek",
+            ("media_stop" if source == player else "media_pause", source),
+        ]
+        assert (player in manager.active) == (dest == player)
+    else:
+        with pytest.raises(AccountError, match="transfer_busy" if route == "ma_mirror" else None):
+            await manager.request(ctx, msg)
+        assert hass.states.get(source).state == "playing"
+        assert not any(isinstance(ev, tuple) and ev[1] == source for ev in events)
+        if route in (
+            "wrong_provider",
+            "busy",
+            "same_group",
+            "ma_mirror",
+            "missing_position",
+            "stale_position",
+        ):
+            assert not events
+        if route in ("ignored_seek", "other_source", "unseekable"):
+            assert hass.states.get(dest).state != "playing"

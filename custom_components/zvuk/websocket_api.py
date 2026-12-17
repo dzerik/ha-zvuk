@@ -131,6 +131,7 @@ _TYPES = {
             )
         ),
         vol.Optional("destination"): cv.entity_domain("media_player"),
+        vol.Optional("track_id"): _ID,
         vol.Optional("index"): _INDEX,
         vol.Optional("to_index"): _INDEX,
         vol.Optional("track_ids"): vol.All(vol.Length(min=1, max=2000), [_ID]),
@@ -286,7 +287,9 @@ async def handle(hass, connection, msg):
             "invalid_player": "Выберите доступный внешний плеер.",
             "expired": "Снова войдите в Zvuk.",
             "short_stream": "Zvuk предоставил только фрагмент трека. Проверьте подписку.",
-            "transfer_unconfirmed": "Новый плеер не подтвердил трек. Исходный не останавливали. Проверьте оба плеера.",
+            "transfer_busy": "Выберите свободный плеер или стереопару целиком.",
+            "transfer_unsupported": "Эти плееры не поддерживают передачу с текущей позиции.",
+            "transfer_unconfirmed": "Новый плеер не подтвердил трек или позицию. Исходный не останавливали.",
             "transfer_uncertain": "Проверьте оба плеера. Остановка не подтверждена.",
         }.get(str(error), "Zvuk не подтвердил операцию.")
         connection.send_error(msg["id"], str(error), reason)

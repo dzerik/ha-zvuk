@@ -18,6 +18,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from .access import Target, target
 from .music_account import AccountError
 from .stream import Ticket
+from .transfer import Transfer
 
 _STATION_RESET_SECONDS = 10
 """Allow a brief delay between the final pause and Station metadata cleanup."""
@@ -337,107 +338,17 @@ class Queues:
                 await stack.enter_async_context(self._locks[index])
             origin = await target(self.hass, context, source)
             destination = await target(self.hass, context, player)
-            q = self.active.get(source)
-            if (
-                not q
-                or q.ticket.owner != context.user_id
-                or q.ticket.destination != origin
-                or q.revision != msg.get("revision")
-                or not self._playing(source, q.ticket)
-            ):
-                raise AccountError("queue_changed")
-            if (
-                origin.native
-                or destination.native
-                or player in self.active
-                or origin.device_id
-                and origin.device_id == destination.device_id
-                or not self.hass.states.get(source).attributes.get("supported_features", 0)
-                & MediaPlayerEntityFeature.STOP
-                or not self.hass.services.has_service("media_player", "media_stop")
-            ):
-                raise AccountError("invalid_player")
-
-            ticket = await self.streams.prepare(
-                context.user_id,
-                q.ticket.revision,
-                destination,
-                q.tracks[q.index],
-                transcode=q.transcode,
-                kind=q.ticket.track.get("kind", "track"),
+            transfer = Transfer(self, context, origin, destination, msg)
+            ticket = await transfer.run()
+            if ticket is None:
+                return {"success": True}
+            q = transfer.queue
+            moved = (
+                Queue(q.tracks.copy(), q.index, ticket, q.personal, q.transcode)
+                if q
+                else Queue([transfer.track], 0, ticket, False, False)
             )
-            if self.active.get(source) is not q or not self._playing(source, q.ticket):
-                self.streams.discard(ticket.key)
-                raise AccountError("queue_changed")
-            try:
-                await self._send(context, destination, ticket)
-                await self._wait_state(player, lambda: self._playing(player, ticket))
-                await self._check_transfer(context, origin, q, destination, ticket)
-                old = self.hass.states.get(source)
-                new = self.hass.states.get(player)
-                position = old.attributes.get("media_position")
-                if (
-                    isinstance(position, (int, float))
-                    and position > 0
-                    and new.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.SEEK
-                    and self.hass.services.has_service("media_player", "media_seek")
-                ):
-                    measured = old.attributes.get("media_position_updated_at")
-                    if isinstance(measured, datetime) and measured.tzinfo:
-                        position += max(0, (datetime.now(UTC) - measured).total_seconds())
-                    await self.hass.services.async_call(
-                        "media_player",
-                        "media_seek",
-                        {
-                            "entity_id": player,
-                            "seek_position": position,
-                        },
-                        blocking=True,
-                        context=context,
-                    )
-                    await self._check_transfer(context, origin, q, destination, ticket)
-            except Exception:
-                # The destination may already be playing: leave its ticket valid.
-                raise AccountError("transfer_unconfirmed") from None
-            try:
-                await self.hass.services.async_call(
-                    "media_player",
-                    "media_stop",
-                    {
-                        "entity_id": source,
-                    },
-                    blocking=True,
-                    context=context,
-                )
-                await self._wait_state(
-                    source,
-                    lambda: bool(
-                        (current := self.hass.states.get(source))
-                        and current.state in ("idle", "off", "standby")
-                    ),
-                )
-                if not self._playing(player, ticket):
-                    raise AccountError("transfer_uncertain")
-            except Exception:
-                # Never retry a stop when the player may have switched sessions.
-                if self.active.get(source) is q:
-                    self._remove(source, revoke=False)
-                raise AccountError("transfer_uncertain") from None
-            self._remove(source)
-            return self._attach(
-                player, Queue(q.tracks.copy(), q.index, ticket, q.personal, q.transcode)
-            )
-
-    async def _check_transfer(self, context, origin, q, destination, ticket):
-        source, player = origin.entity_id, destination.entity_id
-        if (
-            await target(self.hass, context, player) != destination
-            or await target(self.hass, context, source) != origin
-            or self.active.get(source) is not q
-            or not self._playing(source, q.ticket)
-            or not self._playing(player, ticket)
-        ):
-            raise AccountError("queue_changed")
+            return self._attach(player, moved)
 
     async def _flow(self, owner, revision):
         result = await self.streams.accounts.request(
