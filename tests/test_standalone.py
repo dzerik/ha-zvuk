@@ -760,6 +760,9 @@ async def test_cast_pause_at_end_does_not_use_station_rule(hass, entry, signed, 
         "missing_position",
         "stale_position",
         "delayed_start",
+        "pause_correction",
+        "pause_other_track",
+        "pause_manual_seek",
     ],
 )
 async def test_transfer_between_real_ha_targets(
@@ -826,9 +829,12 @@ async def test_transfer_between_real_ha_targets(
 
     async def seek(call):
         assert call.data["entity_id"] == dest
-        assert call.data["seek_position"] == pytest.approx(
-            63 if route == "delayed_start" else 58, abs=1.5
-        )
+        if "seek" in events:
+            assert route == "pause_correction" and call.data["seek_position"] == 82
+        else:
+            assert call.data["seek_position"] == pytest.approx(
+                63 if route == "delayed_start" else 58, abs=1.5
+            )
         events.append("seek")
         if route == "other_source":
             report(source, "999", 1)
@@ -841,6 +847,19 @@ async def test_transfer_between_real_ha_targets(
 
     async def stop(call):
         events.append((call.service, call.data["entity_id"]))
+        if route.startswith("pause_"):
+            if route == "pause_manual_seek":
+                report(dest, hass.states.get(dest).attributes["media_content_id"], 99)
+            hass.states.async_set(
+                source,
+                "paused",
+                {
+                    **hass.states.get(source).attributes,
+                    "media_content_id": "43" if route == "pause_other_track" else "42",
+                    "media_position": 82,
+                },
+            )
+            return
         hass.states.async_set(
             call.data["entity_id"], "paused" if call.service == "media_pause" else "idle"
         )
@@ -885,7 +904,16 @@ async def test_transfer_between_real_ha_targets(
     if route == "stale_position":
         report(left, "42", 231)
     events.clear()
-    if route in ("native_to_stream", "native_to_native", "stream_to_native", "delayed_start"):
+    if route.startswith("pause_"):
+        await manager.request(ctx, msg)
+        assert events == ["play", "seek", ("media_pause", source)] + (
+            ["seek"] if route == "pause_correction" else []
+        )
+        assert (
+            hass.states.get(dest).attributes["media_position"]
+            == {"pause_correction": 82, "pause_manual_seek": 99, "pause_other_track": 58}[route]
+        )
+    elif route in ("native_to_stream", "native_to_native", "stream_to_native", "delayed_start"):
         await manager.request(ctx, msg)
         assert events == [
             "play",

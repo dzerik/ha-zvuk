@@ -14,9 +14,9 @@ from .access import target
 from .music_account import AccountError
 
 
-def _position(state):
-    """Estimate time on a running player using the HA measurement clock."""
-    if not state or state.state != "playing":
+def _position(state, *, paused=False):
+    """Use the measurement clock only while the player is running."""
+    if not state or state.state != ("paused" if paused else "playing"):
         return None
     attrs = state.attributes
     seconds = attrs.get("media_position")
@@ -26,7 +26,7 @@ def _position(state):
     if isinstance(updated, str):
         with suppress(ValueError):
             updated = datetime.fromisoformat(updated)
-    if isinstance(updated, datetime) and updated.tzinfo:
+    if not paused and isinstance(updated, datetime) and updated.tzinfo:
         seconds += max(0, (datetime.now(UTC) - updated).total_seconds())
     duration = attrs.get("media_duration")
     if isinstance(duration, (int, float)) and duration > 0 and seconds >= duration:
@@ -39,10 +39,10 @@ def _independent(state):
     return not attrs.get("stereo_pair_active") or bool(attrs.get("pair_id"))
 
 
-def _native(state, track):
+def _native(state, track, *, paused=False):
     return bool(
         state
-        and state.state == "playing"
+        and state.state == ("paused" if paused else "playing")
         and _independent(state)
         and state.attributes.get("provider") == "zvuk"
         and state.attributes.get("media_source", "MUSIC") == "MUSIC"
@@ -199,7 +199,13 @@ class Transfer:
         )
         await self._check(ready=True)
         # Sample after preparing the stream and starting the receiver.
-        position = _position(self.hass.states.get(self.source))
+        await self._seek(_position(self.hass.states.get(self.source)))
+        await self.queues._wait_state(self.player, self._aligned)
+        await self._check(ready=True)
+        if not self._aligned():
+            raise AccountError("transfer_unconfirmed")
+
+    async def _seek(self, position):
         await self.hass.services.async_call(
             "media_player",
             "media_seek",
@@ -207,10 +213,43 @@ class Transfer:
             blocking=True,
             context=self.context,
         )
-        await self.queues._wait_state(self.player, self._aligned)
-        await self._check(ready=True)
-        if not self._aligned():
-            raise AccountError("transfer_unconfirmed")
+
+    async def _reconcile_pause(self, before):
+        # On reconnect SBoom can replay a stale position. Its pause event
+        # reports the real playhead. Only correct our own unchanged playback.
+        paused = self.hass.states.get(self.source)
+        if not self.origin.native or not _native(paused, self.track, paused=True):
+            return
+        final = _position(paused, paused=True)
+        if final is None or final == before.attributes.get("media_position"):
+            return
+        if (
+            await target(self.hass, self.context, self.source) != self.origin
+            or await target(self.hass, self.context, self.player) != self.destination
+            or self.hass.states.get(self.source) is not paused
+            or not self._active(self.destination)
+        ):
+            return
+        current = _position(self.hass.states.get(self.player))
+        expected = _position(before)
+        if (
+            current is None
+            or expected is None
+            or abs(current - expected) > 2
+            or abs(current - final) <= 2
+        ):
+            return
+        await self._seek(final)
+
+        def confirmed():
+            position = _position(self.hass.states.get(self.player))
+            return (
+                self._active(self.destination)
+                and position is not None
+                and abs(position - final) <= 2
+            )
+
+        await self.queues._wait_state(self.player, confirmed)
 
     async def _rollback(self):
         # Never stop unrelated playback or send a command to a replaced entity.
@@ -257,6 +296,7 @@ class Transfer:
                 raise
             raise AccountError("transfer_unconfirmed") from None
         try:
+            before = self.hass.states.get(self.source)
             await self._stop(self.origin)
             await self.queues._wait_state(
                 self.source,
@@ -267,6 +307,7 @@ class Transfer:
             )
             if not self._active(self.destination):
                 raise AccountError("transfer_uncertain")
+            await self._reconcile_pause(before)
         except Exception:
             if self.queue and self.queues.active.get(self.source) is self.queue:
                 self.queues._remove(self.source, revoke=False)
