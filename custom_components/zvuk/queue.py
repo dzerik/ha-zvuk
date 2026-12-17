@@ -460,7 +460,7 @@ class Queues:
                 self._finish(player, q, state)
 
     def _station_pause(self, player, q, state):
-        """Require confirmed playback, an exact final pause, then the metadata reset."""
+        """Require confirmed playback, a final pause, then the metadata reset."""
         end = q.station_end
         q.station_end = None
         if state.state != "paused":
@@ -478,7 +478,9 @@ class Queues:
             and type(duration) in (float, int)
             and duration > 0
             and type(position) in (float, int)
-            and position == duration
+            # Station reports fractional progress but duration in whole seconds
+            # (e.g. 153.92/154). A mid-song empty pause must never advance.
+            and abs(position - duration) <= 0.5
             and abs(duration - q.ticket.track["duration"]) <= 1
         ):
             # A repeated last frame must not extend the confirmation window.

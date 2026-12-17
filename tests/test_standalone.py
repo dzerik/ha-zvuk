@@ -526,8 +526,9 @@ async def station_run(hass, entry, player, signed, hass_admin_user):
 
 
 @pytest.mark.parametrize("pause_first", [False, True])
+@pytest.mark.parametrize("final_position", [154, 153.92])
 async def test_station_finishes_once_after_confirmed_end_and_reset(
-    hass, player, station_run, pause_first
+    hass, player, station_run, pause_first, final_position
 ):
     manager, calls, report = station_run
     report("playing", 5)
@@ -538,7 +539,7 @@ async def test_station_finishes_once_after_confirmed_end_and_reset(
         assert len(calls) == 1
         report("playing", 41)
     report("playing", 153)
-    report("paused", 154)
+    report("paused", final_position)
     await hass.async_block_till_done()
     assert len(calls) == 1
     for _ in range(2):
