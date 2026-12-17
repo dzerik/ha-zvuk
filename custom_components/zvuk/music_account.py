@@ -226,7 +226,7 @@ class MusicAccounts:
             text = (data.get("lyrics") or "")[:65536]
             timed = _parse_lrc(text) if data.get("type") == "subtitle" else None
             lines = cached_lines(
-                Lyrics(text, text if timed else None, False, "Звук", timed), duration
+                Lyrics(text, text if timed else None, False, "Zvuk", timed), duration
             )
             if not lines:
                 return fallback
@@ -237,7 +237,7 @@ class MusicAccounts:
             ):
                 result["original"] = "\n".join(line["text"] for line in lines)
             else:
-                result.update(source="Звук", lines=lines)
+                result.update(source="Zvuk", lines=lines)
             if translation := data.get("translation"):
                 result["translation"] = translation[:65536]
             return result

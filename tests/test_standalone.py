@@ -558,6 +558,47 @@ async def test_current_track_belongs_to_this_output_and_profile(
     await client.close()
 
 
+@pytest.mark.parametrize("replaced", [True, False])
+async def test_sleep_and_lyrics_on_confirmed_output(
+    hass, station_run, player, hass_ws_client, hass_admin_user, monkeypatch, replaced
+):
+    manager, _, report = station_run
+    report("playing", 4)
+    state = hass.states.get(player)
+    attrs = {**state.attributes, "supported_features": 513}
+    hass.states.async_set(player, "playing", attrs)
+    client = await hass_ws_client()
+    pauses = async_mock_service(hass, "media_player", "media_pause")
+    api = manager.streams.accounts._clients[hass_admin_user.id][0]
+    api.lyrics.return_value = {"lyrics": "[00:02.03]Один", "type": "subtitle"}
+    tasks = []
+
+    def schedule(hass, delay, job):
+        tasks.append((delay, job))
+        return lambda: None
+
+    monkeypatch.setattr("custom_components.zvuk.queue.async_call_later", schedule)
+
+    async def request(name, **options):
+        await client.send_json_auto_id({"type": f"zvuk/{name}", "player": player, **options})
+        response = await client.receive_json()
+        assert response["success"]
+        return response["result"]
+
+    assert (await request("current", lyrics=True))["lines"][0]["start"] == pytest.approx(2.03)
+    assert (await request("sleep", minutes=15))["until"]
+    assert tasks[0][0] == 900
+    assert (await request("sleep", minutes=0))["until"] is None
+    await tasks[0][1](None)
+    assert not pauses
+    await request("sleep", minutes=30)
+    if replaced:
+        hass.states.async_set(player, "playing", {**attrs, "media_content_id": "other"})
+    await tasks[1][1](None)
+    assert len(pauses) == (0 if replaced else 1)
+    await client.close()
+
+
 @pytest.mark.parametrize("pause_first", [False, True])
 @pytest.mark.parametrize("final_position", [154, 153.92])
 async def test_station_finishes_once_after_confirmed_end_and_reset(

@@ -191,7 +191,7 @@ async def test_original_for_current_track_only(manager, client):
         "translation": "One",
     }
     result = await manager.karaoke("one", data, 80)
-    assert result["lines"][0]["text"] == "Один" and result["source"] == "Звук"
+    assert result["lines"][0]["text"] == "Один" and result["source"] == "Zvuk"
     assert result["lines"][0]["start"] == pytest.approx(2.03)
     assert result["translation"] == "One"
     words = {"source": "lrc.red", "track_id": "42", "lines": [{"words": [{"text": "x"}]}]}

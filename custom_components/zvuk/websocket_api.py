@@ -99,7 +99,14 @@ _TYPES = {
         vol.Optional("offset"): _OFFSET,
         vol.Optional("edit_revision"): vol.All(str, vol.Length(min=64, max=64)),
     },
-    "current": {vol.Required("player"): cv.entity_domain("media_player")},
+    "current": {
+        vol.Required("player"): cv.entity_domain("media_player"),
+        vol.Optional("lyrics"): bool,
+    },
+    "sleep": {
+        vol.Required("player"): cv.entity_domain("media_player"),
+        vol.Optional("minutes"): vol.In((0, 15, 30, 45, 60, 90)),
+    },
     "queue": {
         vol.Required("player"): cv.entity_domain("media_player"),
         vol.Required("action"): vol.In(
@@ -207,8 +214,20 @@ async def _dispatch(hass, connection, msg):
     client = service.catalogue
     if command == "music":
         return await _music(hass, client, user.id, msg)
+    if command == "sleep":
+        return await service.queues.sleep(
+            connection.context(msg), msg["player"], msg.get("minutes")
+        )
     if command == "current":
-        return await service.queues.current(connection.context(msg), msg["player"])
+        context, player = connection.context(msg), msg["player"]
+        track = await service.queues.current(context, player)
+        if track and msg.get("lyrics"):
+            duration = service.queues.active[player].ticket.track.get("duration")
+            result = await service.accounts.karaoke(user.id, {**track, "lines": []}, duration)
+            if track != await service.queues.current(context, player):
+                return {}
+            return result
+        return track
     if command == "queue":
         return await service.queues.request(connection.context(msg), msg)
     if command == "track_meta":

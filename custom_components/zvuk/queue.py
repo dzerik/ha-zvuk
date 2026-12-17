@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.core import Context, callback
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from .access import Target, target
 from .music_account import AccountError
@@ -37,6 +38,8 @@ class Queue:
     position: float = 0.0
     station_end: float | None = None
     completion: Completion | None = None
+    sleep_until: float | None = None
+    cancel_sleep: Callable[[], None] | None = None
 
     def snapshot(self):
         """Project explicit public fields, keeping the player capability private."""
@@ -108,6 +111,8 @@ class Queues:
     def _remove(self, player, *, revoke=True):
         if q := self.active.pop(player, None):
             q.unsubscribe()
+            if q.cancel_sleep:
+                q.cancel_sleep()
             if revoke:
                 self.streams.discard(q.ticket.key)
 
@@ -198,7 +203,11 @@ class Queues:
             except BaseException:
                 self.streams.discard(ticket.key)
                 raise
-            return self._attach(player, Queue(ids, index, ticket, personal, transcode))
+            next_queue = Queue(ids, index, ticket, personal, transcode)
+            if mine and action not in ("start", "personal"):
+                next_queue.sleep_until = q.sleep_until
+                next_queue.cancel_sleep, q.cancel_sleep = q.cancel_sleep, None
+            return self._attach(player, next_queue)
 
     def _attach(self, player, queue):
         self._remove(player)
@@ -236,6 +245,47 @@ class Queues:
         ):
             return {}
         return {"track_id": q.tracks[q.index], "revision": q.ticket.revision}
+
+    async def sleep(self, context, player, minutes=None):
+        """Keep a timer through automatic advances, but never pause unrelated media."""
+        async with self._locks[hash(player) % len(self._locks)]:
+            if not await self.current(context, player):
+                return {"active": False, "until": None}
+            q = self.active[player]
+            features = self.hass.states.get(player).attributes.get("supported_features", 0)
+            if not features & MediaPlayerEntityFeature.PAUSE:
+                return {"active": False, "until": None}
+            if minutes is None:
+                return {"active": True, "until": q.sleep_until}
+            if q.cancel_sleep:
+                q.cancel_sleep()
+            q.sleep_until = q.cancel_sleep = None
+            if minutes:
+
+                async def pause(_now):
+                    async with self._locks[hash(player) % len(self._locks)]:
+                        active = self.active.get(player)
+                        if not active or active.cancel_sleep is not cancel:
+                            return
+                        active.cancel_sleep = active.sleep_until = None
+                        try:
+                            if await self.current(context, player) and self._playing(
+                                player, active.ticket
+                            ):
+                                await self.hass.services.async_call(
+                                    "media_player",
+                                    "media_pause",
+                                    {"entity_id": player},
+                                    blocking=True,
+                                    context=context,
+                                )
+                        except HomeAssistantError:
+                            # The player or permission can disappear while the timer runs.
+                            return
+
+                q.sleep_until = datetime.now(UTC).timestamp() + minutes * 60
+                cancel = q.cancel_sleep = async_call_later(self.hass, minutes * 60, pause)
+            return {"active": True, "until": q.sleep_until}
 
     def _playing(self, player, ticket):
         state = self.hass.states.get(player)
