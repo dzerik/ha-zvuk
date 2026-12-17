@@ -107,6 +107,9 @@ async def library_page(client, data, msg):
     offset = msg.get("offset", 0)
     end = offset + _PAGE
     for key in _SECTIONS[msg.get("section", "favorites")]:
+        if key in ("tracks", "history"):
+            # Expose only this profile's order, without fetching all the artwork.
+            result["playback_ids"] = list(data[key])
         if len(data[key]) > end:
             result["next_offset"] = end
         if ids := data[key][offset:end]:

@@ -20,7 +20,8 @@ from .music_account import AccountError
 from .stream import Ticket
 from .transfer import Transfer
 
-_STATION_RESET_SECONDS = 10
+# A station can take over eleven seconds to clear its final pause.
+_STATION_RESET_SECONDS = 20
 """Allow a brief delay between the final pause and Station metadata cleanup."""
 
 
@@ -190,14 +191,26 @@ class Queues:
                 raise AccountError("invalid_args")
             if completed is not None and not self._still_finished(player, completed):
                 return None
-            ticket = await self.streams.prepare(
-                user,
-                revision,
-                destination,
-                ids[index],
-                transcode=transcode,
-                kind=msg.get("spoken_kind", "track"),
-            )
+            # Only automatic continuation may skip up to three tracks with
+            # no stream. Manual selection, network and auth errors must stop.
+            last = min(index + 3, len(ids) - 1) if completed else index
+            while True:
+                try:
+                    ticket = await self.streams.prepare(
+                        user,
+                        revision,
+                        destination,
+                        ids[index],
+                        transcode=transcode,
+                        kind=msg.get("spoken_kind", "track"),
+                    )
+                    break
+                except AccountError as error:
+                    if str(error) != "track_unavailable" or index >= last:
+                        raise
+                    if not self._still_finished(player, completed):
+                        return None
+                    index += 1
             try:
                 if not await self._send(context, destination, ticket, completed=completed):
                     self.streams.discard(ticket.key)
@@ -252,7 +265,11 @@ class Queues:
             ):
                 if (kind := ticket.track.get("kind")) in ("chapter", "episode"):
                     return {"kind": kind, "content_id": ticket.track["id"]}
-                return {"track_id": str(ticket.track["id"]), "revision": ticket.revision}
+                result = {"track_id": str(ticket.track["id"]), "revision": ticket.revision}
+                queue = self.active.get(player)
+                if queue and queue.ticket is ticket:
+                    result["index"] = queue.index
+                return result
         return {}
 
     async def sleep(self, context, player, minutes=None):
@@ -339,6 +356,17 @@ class Queues:
             origin = await target(self.hass, context, source)
             destination = await target(self.hass, context, player)
             transfer = Transfer(self, context, origin, destination, msg)
+            # A native source has no HA queue. Accept its confirmed remaining
+            # order only if it starts at the track we are about to transfer.
+            remaining = list(msg.get("track_ids", [transfer.track]))
+            if "track_ids" in msg and (
+                not origin.native
+                or destination.native
+                or not remaining
+                or len(remaining) > 2000
+                or remaining[0] != transfer.track
+            ):
+                raise AccountError("queue_changed")
             ticket = await transfer.run()
             if ticket is None:
                 return {"success": True}
@@ -346,7 +374,7 @@ class Queues:
             moved = (
                 Queue(q.tracks.copy(), q.index, ticket, q.personal, q.transcode)
                 if q
-                else Queue([transfer.track], 0, ticket, False, False)
+                else Queue(remaining, 0, ticket, False, False)
             )
             return self._attach(player, moved)
 

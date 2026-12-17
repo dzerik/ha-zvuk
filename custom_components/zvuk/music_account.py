@@ -17,7 +17,7 @@ from . import zvuk_features as features
 from .const import DOMAIN
 from .lyrics import Lyrics, _parse_lrc, cached_lines
 from .music_library import _validate, library_page
-from .zvuk_personal import PersonalAuthError, PersonalZvuk
+from .zvuk_personal import PersonalAuthError, PersonalZvuk, TrackUnavailable
 
 _KEY = f"{DOMAIN}.zvuk_accounts"
 
@@ -228,6 +228,8 @@ class MusicAccounts:
                 raise AccountError("not_connected")
             try:
                 return await self._execute(owner, record, msg)
+            except TrackUnavailable:
+                raise AccountError("track_unavailable") from None
             except PersonalAuthError:
                 await self._save(owner, {"expired": True, "revision": uuid4().hex})
                 await self._drop(owner)

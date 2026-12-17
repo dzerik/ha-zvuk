@@ -589,7 +589,7 @@ async def test_current_track_belongs_to_this_output_and_profile(
 
     report("playing", 5)
     ticket = manager.active[player].ticket
-    expected = {"track_id": "42", "revision": ticket.revision}
+    expected = {"track_id": "42", "revision": ticket.revision, "index": 0}
     assert await current() == expected
     owner = ticket.owner
     ticket.owner = "other"
@@ -887,6 +887,12 @@ async def test_transfer_between_real_ha_targets(
     else:
         report(left, "42", 58, provider="other" if route == "wrong_provider" else "zvuk")
         msg["track_id"] = "42"
+    if route == "native_to_stream":
+        msg["track_ids"] = ["43", "42"]
+        with pytest.raises(AccountError, match="queue_changed"):
+            await manager.request(ctx, msg)
+        assert not events
+        msg["track_ids"] = ["42", "43", "42"]
     if route == "busy":
         report(dest, "private", 30)
     if route == "same_group":
@@ -921,6 +927,10 @@ async def test_transfer_between_real_ha_targets(
             ("media_stop" if source == player else "media_pause", source),
         ]
         assert (player in manager.active) == (dest == player)
+        if route == "native_to_stream":
+            moved = manager.active[player]
+            assert moved.tracks == ["42", "43", "42"] and moved.index == 0
+            assert (await manager.current(ctx, player))["index"] == 0
     else:
         with pytest.raises(AccountError, match="transfer_busy" if route == "ma_mirror" else None):
             await manager.request(ctx, msg)
@@ -1027,3 +1037,54 @@ async def test_station_favorites_from_middle_survive_ui_disconnect(
     assert [call.args[0] for call in upstream.stream.await_args_list] == ["42", "43"]
     assert entry.runtime_data.queues.active[player].index == 2
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("delay, count", [(11.033, 2), (25, 1)])
+async def test_station_delayed_reset_after_frozen(hass, station_run, monkeypatch, delay, count):
+    """Real station paused at 367/367, reset only 11.033 seconds later."""
+    manager, calls, report = station_run
+    next(iter(manager.active.values())).ticket.track["duration"] = 367
+    now = 100
+    monkeypatch.setattr("custom_components.zvuk.queue.monotonic", lambda: now)
+    report("playing", 357.8, duration=367)
+    report("paused", 0, media_id=None, duration=None)
+    report("playing", 358.878, duration=367)
+    report("playing", 367.092, duration=367)
+    report("paused", 367.0, duration=367)
+    now += delay
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == count
+
+
+@pytest.mark.parametrize("reason", ["unavailable", "network", "limit"])
+async def test_auto_advance_skips_only_explicitly_missing_tracks(hass, station_run, reason):
+    from custom_components.zvuk.zvuk_personal import TrackUnavailable
+
+    manager, calls, report = station_run
+    queue = next(iter(manager.active.values()))
+    personal = manager.streams.accounts._clients[queue.ticket.owner][0]
+    if reason == "limit":
+        queue.tracks.extend(str(i) for i in range(45, 80))
+    resolve = personal.stream.side_effect
+    attempted = []
+
+    def stream(tid):
+        attempted.append(tid)
+        if reason == "network":
+            raise PersonalError("temporary error")
+        if tid == "43" or reason == "limit":
+            raise TrackUnavailable("no stream")
+        return resolve(tid)
+
+    personal.stream.side_effect = stream
+    report("playing", 153)
+    report("paused", 154)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    if reason == "unavailable":
+        assert attempted == ["43", "44"] and len(calls) == 2
+        assert next(iter(manager.active.values())).index == 2
+    else:
+        assert len(attempted) == (1 if reason == "network" else 4)
+        assert len(calls) == 1

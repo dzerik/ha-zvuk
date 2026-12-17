@@ -89,6 +89,7 @@ async def test_revoke_rejects_stale_request(manager, client):
     client.get_tracks.return_value = [{"id": "23", "artists": [], "title": "demo"}]
     page = await manager.request("one", {"action": "library", "revision": rev})
     assert page["tracks"][0]["id"] == "23"
+    assert page["playback_ids"] == ["23"]
     await manager.request("one", {"action": "disconnect", "revision": rev})
     assert not (await manager.status("one"))["connected"]
     assert await manager.store.async_load() == {}

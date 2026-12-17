@@ -246,6 +246,7 @@ async def test_playlist_missing_tracks_and_second_page():
     ) as (client, _):
         page = await client.playlist("67")
         assert len(page["tracks"]) == 48
+        assert page["playback_ids"] == ["10"] * 48 + ["11"]
         assert "edit_ids" not in page and page["next_offset"] == 50
         page = await client.playlist("67", offset=50)
         assert page["tracks"][0]["position"] == 51 and page["next_offset"] is None
@@ -516,3 +517,17 @@ async def test_public_cdn_artwork_hash_is_not_a_private_query():
         result = await client.get_tracks([str(item["id"]) for item in rows])
         assert result[0]["cover_url"] == url.replace("{size}", "400x400")
         assert all(not t["cover_url"] for t in result[1:])
+
+
+async def test_explicit_missing_stream_is_distinct_from_a_bad_response():
+    from custom_components.zvuk.zvuk_personal import TrackUnavailable
+
+    async with session(
+        data(mediaContents=[{"id": 8, "stream": None}]),
+        data(mediaContents=[{"id": 8, "stream": {"high": "http://invalid"}}]),
+    ) as (client, _):
+        with pytest.raises(TrackUnavailable):
+            await client.stream("8")
+        with pytest.raises(PersonalError) as err:
+            await client.stream("8")
+        assert not isinstance(err.value, TrackUnavailable)

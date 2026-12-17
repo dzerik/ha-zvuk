@@ -25,6 +25,10 @@ class PersonalError(Exception):
     """Безопасное сообщение без тела ответа, заголовков и URL."""
 
 
+class TrackUnavailable(PersonalError):
+    """The requested track was returned but has no playable stream."""
+
+
 class PersonalAuthError(PersonalError):
     """Сервис явно отклонил сессию либо вернул гостевой профиль."""
 
@@ -379,6 +383,12 @@ class PersonalZvuk:
         track = catalog.by_id(result.get("mediaContents"), tid)
         stream = catalog.obj(track.get("stream"))
         url = stream.get("high") or stream.get("mid")
+        if (
+            "stream" in track
+            and not url
+            and (track["stream"] is None or isinstance(track["stream"], dict))
+        ):
+            raise TrackUnavailable("Поток недоступен для этого профиля.")
         if not isinstance(url, str) or not url.startswith("https://"):
             raise PersonalError("Поток недоступен для этого профиля.")
         return url, catalog.flat_track(track)
@@ -510,6 +520,11 @@ class PersonalZvuk:
                 for pos, i in enumerate(page, start=offset + 1)
                 if i in found
             ],
+            "playback_ids": [
+                tid
+                for pos, tid in enumerate(ids)
+                if tid and (not offset <= pos < end or tid in found)
+            ][:2000],
             "total": card.get("total", len(ids)),
             "offset": offset,
             "next_offset": end if end < len(ids) else None,
