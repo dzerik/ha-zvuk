@@ -937,3 +937,45 @@ async def test_transfer_between_real_ha_targets(
             assert not events
         if route in ("ignored_seek", "other_source", "unseekable"):
             assert hass.states.get(dest).state != "playing"
+
+
+async def test_station_delivery_is_per_profile_and_keeps_range_and_ownership(
+    hass, entry, player, signed, hass_admin_user, hass_ws_client, hass_client_no_auth
+):
+    """Use the same revocable HA file for direct and proxied playback."""
+    client = await hass_ws_client()
+    web = await hass_client_no_auth()
+    calls = async_mock_service(hass, "media_player", "play_media")
+    context = Context(user_id=hass_admin_user.id)
+    other = (
+        er.async_get(hass).async_get_or_create("media_player", "yandex_station", "other").entity_id
+    )
+    cast = er.async_get(hass).async_get_or_create("media_player", "cast", "other").entity_id
+    for entity in (cast, other):
+        hass.states.async_set(entity, "idle", dict(hass.states.get(player).attributes))
+
+    async def delivery(entity, **params):
+        await client.send_json_auto_id({"type": "zvuk/delivery", "player": entity, **params})
+        return await client.receive_json()
+
+    assert (await delivery(player))["result"]["mode"] == "proxy"
+    assert (await delivery(player, mode="direct"))["result"]["mode"] == "direct"
+    assert (await delivery(other))["result"]["mode"] == "proxy"
+    assert not (await delivery(cast, mode="direct"))["success"]
+    assert not (await delivery(player, mode="cloud"))["success"]
+    await hass.services.async_call(
+        "zvuk", "play_track", {"player": player, "track_id": "42"}, context=context, blocking=True
+    )
+    stream = calls[0].data["media_content_id"]
+    assert stream.endswith(f"/{player}.mp3") and "cdn.example" not in stream
+    hass.states.async_set(
+        player, "playing", {"media_content_id": stream, "supported_features": 513}
+    )
+    assert (await entry.runtime_data.queues.current(context, player))["track_id"] == "42"
+    assert (await delivery(player, mode="proxy"))["result"]["mode"] == "proxy" and len(calls) == 1
+    response = await web.get(URL(stream).raw_path_qs, headers={"Range": "bytes=2-5"})
+    assert response.status == 206 and await response.read() == _AUDIO[2:6]
+    await entry.runtime_data.accounts.request(
+        hass_admin_user.id, {"action": "disconnect", "revision": signed["revision"]}
+    )
+    assert (await web.get(URL(stream).raw_path_qs)).status == 404

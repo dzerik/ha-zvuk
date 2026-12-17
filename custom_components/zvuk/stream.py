@@ -242,6 +242,15 @@ class Streams:
                 if transcode:
                     path = await _transcode(path)
                     await asyncio.to_thread(_verify_duration, path, track.get("duration"))
+                suffix = ""
+                if (
+                    destination
+                    and destination.platform == "yandex_station"
+                    and await self.accounts.station_delivery(owner, destination) == "direct"
+                ):
+                    # YandexStation recognises this filename suffix as an already
+                    # local MP3. Keep the opaque HA ticket and all range checks.
+                    suffix = f"&filename=/{destination.entity_id}.mp3"
                 await self._validate(owner, revision, destination)
                 key = secrets.token_urlsafe(32)
                 ttl = min(7200, max(900, (track.get("duration") or 180) + 600))
@@ -253,7 +262,7 @@ class Streams:
                     track,
                     directory,
                     path,
-                    f"{base}{_PATH}?ticket={key}",
+                    f"{base}{_PATH}?ticket={key}{suffix}",
                     key,
                     monotonic() + ttl,
                     timer,

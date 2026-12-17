@@ -9,6 +9,7 @@ from homeassistant.components import websocket_api
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
 
+from .access import target
 from .const import DOMAIN
 from .music_account import AccountError, get_accounts
 from .music_library import library_request
@@ -108,6 +109,10 @@ _TYPES = {
     "current": {
         vol.Required("player"): cv.entity_domain("media_player"),
         vol.Optional("lyrics"): bool,
+    },
+    "delivery": {
+        vol.Required("player"): cv.entity_domain("media_player"),
+        vol.Optional("mode"): vol.In(("direct", "proxy")),
     },
     "sleep": {
         vol.Required("player"): cv.entity_domain("media_player"),
@@ -221,6 +226,10 @@ async def _dispatch(hass, connection, msg):
     client = service.catalogue
     if command == "music":
         return await _music(hass, client, user.id, msg)
+    if command == "delivery":
+        station = await target(hass, connection.context(msg), msg["player"])
+        mode = await service.accounts.station_delivery(user.id, station, msg.get("mode"))
+        return {"mode": mode}
     if command == "spoken_play":
         await service.queues.request(
             connection.context(msg),

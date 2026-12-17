@@ -86,6 +86,26 @@ class MusicAccounts:
         state["can_import"] = not state["connected"] and bool(await self._legacy_record(owner))
         return state
 
+    async def station_delivery(self, owner, destination, mode=None):
+        """Keep local routing separate per authenticated owner and registered station."""
+        if destination.platform != "yandex_station":
+            raise AccountError("invalid_player")
+        async with self._locks[owner]:
+            record = await self._read(owner)
+            if not record.get("token"):
+                raise AccountError("not_connected")
+            direct = set(record.get("direct_stations", []))
+            key = destination.registry_id
+            if mode is not None:
+                if mode == "direct":
+                    direct.add(key)
+                elif mode == "proxy":
+                    direct.discard(key)
+                else:
+                    raise AccountError("invalid_args")
+                await self._save(owner, {**record, "direct_stations": sorted(direct)})
+            return "direct" if key in direct else "proxy"
+
     async def automation_player(self, owner):
         """Show only the owner's explicitly configured automation target."""
         data = await self._read(owner)
