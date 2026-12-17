@@ -1,0 +1,40 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Zvuk",
+        "description": "Add the Play track action? Playback requires a speaker or stereo pair in SBoom. The speaker uses its own Zvuk account."
+      }
+    },
+    "abort": {
+      "already_configured": "Zvuk is already configured."
+    }
+  },
+  "services": {
+    "play_track": {
+      "name": "Play track",
+      "description": "Play a Zvuk track by ID on the selected SBoom device.",
+      "fields": {
+        "player": {
+          "name": "Player",
+          "description": "Select a speaker or stereo pair in SBoom."
+        },
+        "track_id": {
+          "name": "Track ID",
+          "description": "The number at the end of a link such as zvuk.com/track/33956259."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Enable the Zvuk integration first."
+    },
+    "sboom_missing": {
+      "message": "The SBoom playback action is unavailable. Check your SBoom integration."
+    },
+    "invalid_player": {
+      "message": "Select an available SBoom speaker or stereo pair."
+    }
+  }
+}

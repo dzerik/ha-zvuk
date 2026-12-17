@@ -1,0 +1,15 @@
+play_track:
+  fields:
+    player:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: sboom_ha
+    track_id:
+      required: true
+      example: "33956259"
+      selector:
+        text:
+

@@ -1,0 +1,40 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Zvuk",
+        "description": "Добавить действие «Включить трек»? Для воспроизведения нужна колонка или стереопара в SBoom. Музыку запустит сама колонка через свой аккаунт Звука."
+      }
+    },
+    "abort": {
+      "already_configured": "Zvuk уже настроен."
+    }
+  },
+  "services": {
+    "play_track": {
+      "name": "Включить трек",
+      "description": "Запускает трек Звука по его ID на выбранном устройстве SBoom.",
+      "fields": {
+        "player": {
+          "name": "Плеер",
+          "description": "Выберите колонку или стереопару SBoom."
+        },
+        "track_id": {
+          "name": "ID трека",
+          "description": "Число в конце ссылки zvuk.com/track/33956259."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "Сначала включите интеграцию Zvuk."
+    },
+    "sboom_missing": {
+      "message": "Действие воспроизведения SBoom недоступно. Проверьте подключение SBoom."
+    },
+    "invalid_player": {
+      "message": "Выберите доступную колонку или стереопару SBoom."
+    }
+  }
+}
