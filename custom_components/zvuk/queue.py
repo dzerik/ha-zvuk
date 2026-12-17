@@ -214,6 +214,29 @@ class Queues:
             self._observe(player, queue, state)
         return queue.snapshot()
 
+    async def current(self, context, player):
+        """Return a rateable track only for the caller's verified active stream."""
+        destination = await target(self.hass, context, player)
+        if destination.native or not context.user_id:
+            return {}
+        account = await self.streams.accounts.status(context.user_id)
+        q = self.active.get(player)
+        state = self.hass.states.get(player)
+        if (
+            not q
+            or q.ticket.owner != context.user_id
+            or q.ticket.destination != destination
+            or not account["connected"]
+            or account["expired"]
+            or q.ticket.revision != account["revision"]
+            or not state
+            or state.state not in ("playing", "paused")
+            or state.attributes.get("media_content_id") != q.ticket.url
+            or q.ticket.key not in self.streams.tickets
+        ):
+            return {}
+        return {"track_id": q.tracks[q.index], "revision": q.ticket.revision}
+
     def _playing(self, player, ticket):
         state = self.hass.states.get(player)
         return bool(

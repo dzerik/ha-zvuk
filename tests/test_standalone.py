@@ -526,6 +526,38 @@ async def station_run(hass, entry, player, signed, hass_admin_user):
     return manager, calls, report
 
 
+async def test_current_track_belongs_to_this_output_and_profile(
+    hass_ws_client, station_run, player, signed
+):
+    """Only the live URL of this user's playback grants access to the track."""
+    manager, _, report = station_run
+    client = await hass_ws_client()
+
+    async def current():
+        await client.send_json_auto_id({"type": "zvuk/current", "player": player})
+        response = await client.receive_json()
+        assert response["success"]
+        return response["result"]
+
+    report("playing", 5)
+    ticket = manager.active[player].ticket
+    expected = {"track_id": "42", "revision": ticket.revision}
+    assert await current() == expected
+    owner = ticket.owner
+    ticket.owner = "other"
+    assert await current() == {}
+    ticket.owner = owner
+    report("paused", 7)
+    assert await current() == expected
+    report("paused", 0, media_id=None)
+    assert await current() == {}
+    report("playing", 8)
+    assert await current() == expected
+    report("playing", 5, media_id="other")
+    assert await current() == {}
+    await client.close()
+
+
 @pytest.mark.parametrize("pause_first", [False, True])
 @pytest.mark.parametrize("final_position", [154, 153.92])
 async def test_station_finishes_once_after_confirmed_end_and_reset(
