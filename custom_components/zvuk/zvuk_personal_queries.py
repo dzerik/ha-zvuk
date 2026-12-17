@@ -128,6 +128,16 @@ mutation Unhide($id: ID!, $type: CollectionItemType!) {
 """
 
 
+SPOKEN_STREAM = """
+query SpokenAudio($ids: [ID!]!) {
+  mediaContents(ids: $ids) {
+    __typename
+    ... on Chapter { id title duration stream { high mid } }
+    ... on Episode { id title duration stream { high mid } }
+  }
+}
+"""
+
 STREAM = """
 query Audio($ids: [ID!]!) {
   mediaContents(ids: $ids) {

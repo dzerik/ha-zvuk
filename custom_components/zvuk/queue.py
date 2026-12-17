@@ -172,6 +172,8 @@ class Queues:
                 if action == "clear":
                     self._remove(player, revoke=False)
                     return {"track_ids": [], "index": -1, "revision": "", "personal": False}
+                if q.ticket.track.get("kind") in ("chapter", "episode"):
+                    raise AccountError("invalid_args")
                 if action in ("enqueue", "move", "remove"):
                     return self._edit(q, msg)
                 revision, personal, transcode = q.ticket.revision, q.personal, q.transcode
@@ -193,6 +195,7 @@ class Queues:
                 destination,
                 ids[index],
                 transcode=transcode,
+                kind=msg.get("spoken_kind", "track"),
             )
             try:
                 if not await self._send(context, destination, ticket, completed=completed):
@@ -229,29 +232,39 @@ class Queues:
         if destination.native or not context.user_id:
             return {}
         account = await self.streams.accounts.status(context.user_id)
-        q = self.active.get(player)
         state = self.hass.states.get(player)
         if (
-            not q
-            or q.ticket.owner != context.user_id
-            or q.ticket.destination != destination
-            or not account["connected"]
+            not account["connected"]
             or account["expired"]
-            or q.ticket.revision != account["revision"]
             or not state
             or state.state not in ("playing", "paused")
-            or state.attributes.get("media_content_id") != q.ticket.url
-            or q.ticket.key not in self.streams.tickets
         ):
             return {}
-        return {"track_id": q.tracks[q.index], "revision": q.ticket.revision}
+        # Media browser resolves a ticket before (or without) playing anything.
+        # Only the URL actually reported by its designated player identifies it.
+        for ticket in self.streams.tickets.values():
+            if (
+                ticket.owner == context.user_id
+                and ticket.destination == destination
+                and ticket.revision == account["revision"]
+                and state.attributes.get("media_content_id") == ticket.url
+            ):
+                if (kind := ticket.track.get("kind")) in ("chapter", "episode"):
+                    return {"kind": kind, "content_id": ticket.track["id"]}
+                return {"track_id": str(ticket.track["id"]), "revision": ticket.revision}
+        return {}
 
     async def sleep(self, context, player, minutes=None):
         """Keep a timer through automatic advances, but never pause unrelated media."""
         async with self._locks[hash(player) % len(self._locks)]:
             if not await self.current(context, player):
                 return {"active": False, "until": None}
-            q = self.active[player]
+            q = self.active.get(player)
+            if (
+                not q
+                or self.hass.states.get(player).attributes.get("media_content_id") != q.ticket.url
+            ):
+                return {"active": False, "until": None}
             features = self.hass.states.get(player).attributes.get("supported_features", 0)
             if not features & MediaPlayerEntityFeature.PAUSE:
                 return {"active": False, "until": None}
@@ -351,6 +364,7 @@ class Queues:
                 destination,
                 q.tracks[q.index],
                 transcode=q.transcode,
+                kind=q.ticket.track.get("kind", "track"),
             )
             if self.active.get(source) is not q or not self._playing(source, q.ticket):
                 self.streams.discard(ticket.key)

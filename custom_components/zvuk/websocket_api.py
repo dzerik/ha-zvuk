@@ -99,6 +99,12 @@ _TYPES = {
         vol.Optional("offset"): _OFFSET,
         vol.Optional("edit_revision"): vol.All(str, vol.Length(min=64, max=64)),
     },
+    "spoken_play": {
+        vol.Required("player"): cv.entity_domain("media_player"),
+        vol.Required("content_id"): _ID,
+        vol.Required("kind"): vol.In(("chapter", "episode")),
+        vol.Optional("transcode"): bool,
+    },
     "current": {
         vol.Required("player"): cv.entity_domain("media_player"),
         vol.Optional("lyrics"): bool,
@@ -214,6 +220,18 @@ async def _dispatch(hass, connection, msg):
     client = service.catalogue
     if command == "music":
         return await _music(hass, client, user.id, msg)
+    if command == "spoken_play":
+        await service.queues.request(
+            connection.context(msg),
+            {
+                "player": msg["player"],
+                "action": "start",
+                "spoken_kind": msg["kind"],
+                "track_ids": [msg["content_id"]],
+                "transcode": msg.get("transcode", False),
+            },
+        )
+        return {"success": True}
     if command == "sleep":
         return await service.queues.sleep(
             connection.context(msg), msg["player"], msg.get("minutes")
@@ -221,8 +239,10 @@ async def _dispatch(hass, connection, msg):
     if command == "current":
         context, player = connection.context(msg), msg["player"]
         track = await service.queues.current(context, player)
-        if track and msg.get("lyrics"):
-            duration = service.queues.active[player].ticket.track.get("duration")
+        if track.get("track_id") and msg.get("lyrics"):
+            duration = hass.states.get(player).attributes.get("media_duration")
+            if not isinstance(duration, (int, float)):
+                duration = None
             result = await service.accounts.karaoke(user.id, {**track, "lines": []}, duration)
             if track != await service.queues.current(context, player):
                 return {}
@@ -247,7 +267,9 @@ async def _dispatch(hass, connection, msg):
 async def handle(hass, connection, msg):
     """Report only fixed errors. Never propagate network or provider exception text."""
     try:
-        async with asyncio.timeout(110 if msg["type"] == "zvuk/queue" else 45):
+        async with asyncio.timeout(
+            110 if msg["type"] in ("zvuk/queue", "zvuk/spoken_play") else 45
+        ):
             result = await _dispatch(hass, connection, msg)
         if result is None:
             raise AccountError("not_found")

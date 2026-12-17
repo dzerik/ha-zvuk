@@ -275,6 +275,8 @@ class MusicAccounts:
                 raise AccountError("invalid_args")
         client = await self._client(owner, record)
         if action == "_stream":
+            if kind in ("episode", "chapter"):
+                return await client.spoken_stream(cid, kind)
             return await client.stream(cid)
         if action in ("sync", "library", "profile", "membership"):
             data = record.get("library")

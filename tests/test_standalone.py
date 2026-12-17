@@ -310,10 +310,56 @@ async def test_media_browser_trusted_identity_only(hass, entry, hass_admin_user,
         assert fav.children[0].media_content_id == source + "/track/42"
         playable = await media_source.async_resolve_media(hass, source + "/track/42", player)
         assert playable.mime_type == "audio/mpeg" and _SAMPLE not in playable.url
+    context = Context(user_id=hass_admin_user.id)
+    manager = entry.runtime_data.queues
+    assert not await manager.current(context, player)
+    hass.states.async_set(
+        player, "playing", {"supported_features": 513, "media_content_id": playable.url}
+    )
+    assert (await manager.current(context, player))["track_id"] == "42"
+    assert not manager.active
+    assert not (await manager.sleep(context, player, 15))["active"]
     with pytest.raises(BrowseError):
         await media_source.async_browse_media(hass, source + "/favorites")
     with pytest.raises(media_source.Unresolvable):
         await media_source.async_resolve_media(hass, source + "/track/42", player)
+
+
+@pytest.mark.parametrize("kind", ["chapter", "episode"])
+async def test_spoken_stream_is_typed_and_never_rated_as_track(
+    hass, entry, signed, player, hass_admin_user, hass_ws_client, kind
+):
+    row = {
+        "id": "42",
+        "__typename": kind.title(),
+        "title": "Слово",
+        "duration": 230,
+        "stream": {"mid": "https://cdn.example/path"},
+    }
+    async with session(data(mediaContents=[row])) as (client, _):
+        result = await client.spoken_stream("42", kind)
+        assert result[1]["kind"] == kind and "https://" not in repr(result[1])
+    async with session(data(mediaContents=[{**row, "__typename": "Track"}])) as (client, _):
+        with pytest.raises(PersonalError):
+            await client.spoken_stream("42", kind)
+    api = entry.runtime_data.accounts._clients[hass_admin_user.id][0]
+    api.spoken_stream.return_value = result
+    calls = async_mock_service(hass, "media_player", "play_media")
+    ws = await hass_ws_client()
+    await ws.send_json_auto_id(
+        {"type": "zvuk/spoken_play", "player": player, "kind": kind, "content_id": "42"}
+    )
+    assert (await ws.receive_json())["success"]
+    api.spoken_stream.assert_awaited_once_with("42", kind)
+    assert len(calls) == 1
+    hass.states.async_set(
+        player,
+        "playing",
+        {"supported_features": 513, "media_content_id": calls[0].data["media_content_id"]},
+    )
+    await ws.send_json_auto_id({"type": "zvuk/current", "player": player})
+    assert (await ws.receive_json())["result"] == {"kind": kind, "content_id": "42"}
+    await ws.close()
 
 
 async def test_stream_query_track_identity_and_metadata():

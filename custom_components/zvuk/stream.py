@@ -215,7 +215,9 @@ class Streams:
         self._loading = 0
         self.on_discard = None
 
-    async def prepare(self, owner, revision, destination, track_id, *, transcode=False):
+    async def prepare(
+        self, owner, revision, destination, track_id, *, transcode=False, kind="track"
+    ):
         """Issue a bounded one-track URL after a fresh owner and target check."""
         if self._closed or self._loading >= 3 or len(self.tickets) + self._loading >= _MAX_TICKETS:
             raise AccountError("stream_busy")
@@ -225,7 +227,13 @@ class Streams:
             async with asyncio.timeout(90):
                 base = get_url(self.hass, allow_external=False, allow_cloud=False)
                 source, track = await self.accounts.request(
-                    owner, {"action": "_stream", "revision": revision, "content_id": track_id}
+                    owner,
+                    {
+                        "action": "_stream",
+                        "revision": revision,
+                        "content_id": track_id,
+                        "kind": kind,
+                    },
                 )
                 directory = await asyncio.to_thread(tempfile.TemporaryDirectory, prefix="zvuk-")
                 path = Path(directory.name) / "track.mp3"

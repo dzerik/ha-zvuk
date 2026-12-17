@@ -344,6 +344,27 @@ class PersonalZvuk:
             "translation": catalog.text(row.get("translation")) or None,
         }
 
+    async def spoken_stream(self, content_id: str, kind: str) -> tuple[str, Json]:
+        """Resolve only the requested episode or chapter, never a same-ID track."""
+        cid = _id(content_id)
+        if kind not in {"chapter", "episode"}:
+            raise PersonalError(_INVALID)
+        result = await self._graphql(query.SPOKEN_STREAM, ids=[cid])
+        row = catalog.by_id(result.get("mediaContents"), cid)
+        if row.get("__typename") != kind.title():
+            raise PersonalError(_INVALID)
+        stream = catalog.obj(row.get("stream"))
+        url = stream.get("high") or stream.get("mid")
+        duration = catalog.duration(row.get("duration"))
+        if not duration or not isinstance(url, str) or not url.startswith("https://"):
+            raise PersonalError("Поток недоступен для этого профиля.")
+        return url, {
+            "id": cid,
+            "kind": kind,
+            "title": catalog.text(row.get("title")),
+            "duration": duration,
+        }
+
     async def stream(self, track_id: str) -> tuple[str, Json]:
         """Resolve a single authorised MP3 without exposing its URL as metadata."""
         tid = _id(track_id)
