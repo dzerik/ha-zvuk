@@ -1088,3 +1088,161 @@ async def test_auto_advance_skips_only_explicitly_missing_tracks(hass, station_r
     else:
         assert len(attempted) == (1 if reason == "network" else 4)
         assert len(calls) == 1
+
+
+@pytest.fixture
+def station_clock(monkeypatch):
+    """Fire pending checks without having to actually sleep or advance HA's clock."""
+    timers = []
+
+    def schedule(hass, delay, job):
+        assert 0 < delay <= 4
+        timers.append(job)
+        return lambda: timers.remove(job)
+
+    monkeypatch.setattr("custom_components.zvuk.queue.async_call_later", schedule)
+    return timers
+
+
+@pytest.mark.parametrize(
+    ("duration", "before", "last"),
+    [(387, 386.713, 386.469), (517, 517.08, 516.18), (154, 153.22, 153.92)],
+)
+async def test_station_held_end_advances_once(
+    hass, player, station_run, station_clock, duration, before, last
+):
+    """A Station can roll its position back, then hold the final pause for 47s."""
+    manager, calls, report = station_run
+    manager.active[player].ticket.track["duration"] = duration
+    report("playing", before, duration=duration)
+    report("playing", last, duration=duration)
+    report("paused", last, duration=duration)
+    report("paused", last, duration=duration)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+    assert len(station_clock) == 1
+    station_clock.pop()(None)
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and manager.active[player].index == 1
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and not station_clock
+
+
+@pytest.mark.parametrize(
+    "change", ["resume", "seek", "foreign", "detach", "pause", "stop", "reset"]
+)
+async def test_station_cancels_pending_end(
+    hass, player, station_run, station_clock, change, hass_admin_user
+):
+    manager, calls, report = station_run
+    report("playing", 153.7)
+    report("paused", 153.45)
+    await hass.async_block_till_done()
+    assert len(station_clock) == 1
+    late_callback = station_clock[0]
+    if change == "resume":
+        report("playing", 40)
+    elif change == "seek":
+        report("paused", 50)
+    elif change == "foreign":
+        report("playing", 1, media_id="foreign")
+    elif change == "detach":
+        manager.detach(hass_admin_user.id)
+    elif change == "reset":
+        report("paused", 0, media_id=None, duration=None)
+    else:
+        async_mock_service(hass, "media_player", f"media_{change}")
+        await hass.services.async_call(
+            "media_player", f"media_{change}", {"entity_id": player}, blocking=True
+        )
+    await hass.async_block_till_done()
+    assert not station_clock
+    late_callback(None)
+    await hass.async_block_till_done()
+    assert len(calls) == (2 if change == "reset" else 1)
+
+
+async def test_station_user_pause_at_last_fraction_wins(hass, player, station_run, station_clock):
+    _, calls, report = station_run
+    report("playing", 153.52)
+    await hass.async_block_till_done()
+    async_mock_service(hass, "media_player", "media_pause")
+    await hass.services.async_call(
+        "media_player", "media_pause", {"entity_id": [player]}, blocking=True
+    )
+    report("paused", 153.92)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert not station_clock and len(calls) == 1
+
+
+@pytest.mark.parametrize("service", ["media_stop", "turn_off"])
+async def test_station_explicit_stop_never_advances_on_idle(hass, player, station_run, service):
+    _, calls, report = station_run
+    report("playing", 153.52)
+    await hass.async_block_till_done()
+    async_mock_service(hass, "media_player", service)
+    await hass.services.async_call("media_player", service, {"entity_id": player}, blocking=True)
+    report("idle", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("address", ["station", "elsewhere"])
+async def test_station_pause_targets_area(hass, player, station_run, station_clock, address):
+    from homeassistant.helpers import area_registry as ar
+
+    _, calls, report = station_run
+    areas = ar.async_get(hass)
+    kitchen = areas.async_create("Кухня")
+    other = areas.async_create("Спальня")
+    er.async_get(hass).async_update_entity(player, area_id=kitchen.id)
+    report("playing", 153.52)
+    await hass.async_block_till_done()
+    async_mock_service(hass, "media_player", "media_pause")
+    await hass.services.async_call(
+        "media_player",
+        "media_pause",
+        {"area_id": kitchen.id if address == "station" else other.id},
+        blocking=True,
+    )
+    report("paused", 153.92)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert not station_clock and len(calls) == (1 if address == "station" else 2)
+
+
+@pytest.mark.parametrize("change", ["foreign", "pause", "stop", "already_paused"])
+async def test_manual_station_skip_rechecks_after_download(
+    hass, player, station_run, hass_admin_user, change, monkeypatch
+):
+    manager, calls, report = station_run
+    report("playing", 34)
+    if change == "already_paused":
+        report("paused", 34)
+    await hass.async_block_till_done()
+    original = stream._download
+
+    async def blocked(url, path):
+        await original(url, path)
+        if change == "foreign":
+            report("playing", 12, media_id="radio")
+        elif change != "already_paused":
+            service = f"media_{change}"
+            async_mock_service(hass, "media_player", service)
+            await hass.services.async_call(
+                "media_player", service, {"entity_id": player}, blocking=True
+            )
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(stream, "_download", blocked)
+    msg = {"action": "next", "player": player, "revision": manager.active[player].revision}
+    ctx = Context(user_id=hass_admin_user.id)
+    if change == "already_paused":
+        assert (await manager.request(ctx, msg))["index"] == 1
+        assert len(calls) == 2
+    else:
+        with pytest.raises(AccountError, match="queue_changed"):
+            await manager.request(ctx, msg)
+        assert len(calls) == 1
