@@ -15,6 +15,7 @@ IMG = {"src": "https://cdn-image.zvuk.com/cover/{size}"}
 
 def guest(*responses):
     client = create_autospec(ZvukClient, instance=True, spec_set=True)
+    client.language = "ru"
     client.catalogue.side_effect = responses
     return client
 

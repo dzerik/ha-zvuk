@@ -36,10 +36,12 @@ def get_accounts(hass):
 class MusicAccounts:
     """Serialize actions per HA owner and commit changes to a single private store."""
 
-    def __init__(self, hass, *, factory=PersonalZvuk, on_change=None):
+    def __init__(self, hass, *, factory=None, on_change=None):
         self.hass = hass
         self.store = Store(hass, 1, _KEY, private=True, atomic_writes=True)
-        self._factory = factory
+        self._factory = factory or (
+            lambda token: PersonalZvuk(token, language=hass.config.language)
+        )
         self._on_change = on_change
         self.legacy = Store(hass, 1, "sboom_ha.zvuk_accounts", private=True)
         self._write = asyncio.Lock()

@@ -18,7 +18,9 @@ class Runtime:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self.catalogue = ZvukClient(ssl_context=get_default_context())
+        self.catalogue = ZvukClient(
+            language=hass.config.language, ssl_context=get_default_context()
+        )
         self.accounts = MusicAccounts(hass, on_change=self._invalidate)
         self.streams = Streams(hass, self.accounts)
         self.queues = Queues(hass, self.streams)

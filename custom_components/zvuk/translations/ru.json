@@ -125,6 +125,72 @@
     },
     "short_stream": {
       "message": "Zvuk предоставил только фрагмент трека. Проверьте подписку."
+    },
+    "invalid_catalogue_page": {
+      "message": "Некорректная страница каталога."
+    },
+    "invalid_search": {
+      "message": "Введите запрос длиной до 200 символов."
+    },
+    "section_unavailable": {
+      "message": "Раздел Zvuk недоступен."
+    },
+    "not_found": {
+      "message": "Объект не найден."
+    },
+    "invalid_args": {
+      "message": "Проверьте параметры запроса."
+    },
+    "export_unavailable": {
+      "message": "Для трека нет разрешённого источника файла."
+    },
+    "export_failed": {
+      "message": "Не удалось сохранить аудиофайл в медиатеку HA."
+    },
+    "export_exists": {
+      "message": "Файл уже есть в медиатеке HA."
+    },
+    "queue_changed": {
+      "message": "Очередь изменилась. Обновите список."
+    },
+    "resume_unconfirmed": {
+      "message": "Станция не подтвердила позицию после паузы."
+    },
+    "transfer_busy": {
+      "message": "Выберите свободный плеер или стереопару целиком."
+    },
+    "transfer_unsupported": {
+      "message": "Эти плееры не поддерживают передачу с текущей позиции."
+    },
+    "transfer_unconfirmed": {
+      "message": "Новый плеер не подтвердил трек или позицию. Исходный не останавливали."
+    },
+    "transfer_uncertain": {
+      "message": "Проверьте оба плеера. Остановка не подтверждена."
+    },
+    "track_unavailable": {
+      "message": "Этот трек недоступен вашему аккаунту."
+    },
+    "playlist_changed": {
+      "message": "Состав плейлиста изменился. Откройте его заново."
+    },
+    "playlist_not_found": {
+      "message": "Плейлист не найден."
+    },
+    "playlist_not_owned": {
+      "message": "Можно менять только свои плейлисты."
+    },
+    "playlist_deleted": {
+      "message": "Плейлист удалён."
+    },
+    "invalid_title": {
+      "message": "Название должно содержать от 1 до 100 символов."
+    },
+    "playlist_too_large": {
+      "message": "В плейлисте допускается до 2000 треков."
+    },
+    "no_tracks": {
+      "message": "Выберите хотя бы один трек."
     }
   },
   "options": {

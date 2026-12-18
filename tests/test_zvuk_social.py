@@ -235,7 +235,7 @@ async def test_podcast_pages_are_projected_to_safe_cards():
                 "subtitle": "Аня, Юля",
                 "cover_url": row["image"]["src"],
             },
-            {"id": "11", "title": "Подкаст", "subtitle": "", "cover_url": None},
+            {"id": "11", "title": "Podcast", "subtitle": "", "cover_url": None},
         ]
         assert body(calls[2])["variables"]["cursor"] == "next"
 

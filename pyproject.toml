@@ -1,6 +1,6 @@
 [dependency-groups]
 dev = [
-    "python-zvuk==0.2.0",
+    "python-zvuk==0.3.0",
     "pytest-homeassistant-custom-component==0.13.375",
     "ruff==0.16.1",
     "respx==0.23.1",

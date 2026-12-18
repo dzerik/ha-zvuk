@@ -1771,3 +1771,23 @@ async def test_station_reports_same_whole_second_past_nominal_end(
     station_clock.pop()(None)
     await hass.async_block_till_done()
     assert len(calls) == 2 and manager.active[player].index == 1
+
+
+@pytest.mark.parametrize("language,expected", [("ru", "Плейлист"), ("en", "playlist")])
+async def test_sdk_error_uses_ha_translation(
+    hass, entry, hass_ws_client, monkeypatch, language, expected
+):
+    from zvuk_api import OperationError
+
+    hass.config.language = language
+    client = await hass_ws_client()
+    monkeypatch.setattr(
+        entry.runtime_data.catalogue,
+        "search",
+        AsyncMock(side_effect=OperationError("playlist_not_found")),
+    )
+    await client.send_json_auto_id({"type": "zvuk/search", "query": "Test"})
+    error = (await client.receive_json())["error"]
+    assert error["translation_domain"] == "zvuk"
+    assert error["translation_key"] == error["code"] == "playlist_not_found"
+    assert expected.lower() in error["message"].lower()

@@ -8,6 +8,8 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.translation import async_get_translations
+from zvuk_api import ZvukError
 from zvuk_api.spoken_catalogue import spoken_request
 
 from .access import target
@@ -15,6 +17,7 @@ from .const import DOMAIN
 from .music_account import AccountError, get_accounts
 from .music_library import library_request
 from .runtime import runtime
+from .sdk_errors import sdk_error_key
 from .zvuk_export import export_status, export_track
 
 _ID = vol.All(str, vol.Match(r"^[1-9][0-9]{0,19}\Z"))
@@ -285,31 +288,25 @@ async def handle(hass, connection, msg):
         if result is None:
             raise AccountError("not_found")
     except AccountError as error:
-        reason = {
-            "unauthorized": "Нет доступа к действию.",
-            "not_loaded": "Сначала включите интеграцию Zvuk.",
-            "export_unavailable": "Для трека нет разрешённого источника файла.",
-            "export_failed": "Не удалось сохранить аудиофайл в медиатеку HA.",
-            "export_exists": "Файл уже есть в медиатеке HA.",
-            "not_connected": "Подключите личный аккаунт Zvuk.",
-            "queue_changed": "Очередь изменилась. Обновите список.",
-            "account_changed": "Подключение изменилось. Обновите раздел.",
-            "invalid_player": "Выберите доступный внешний плеер.",
-            "expired": "Снова войдите в Zvuk.",
-            "short_stream": "Zvuk предоставил только фрагмент трека. Проверьте подписку.",
-            "resume_unconfirmed": "Станция не подтвердила позицию после паузы.",
-            "transfer_busy": "Выберите свободный плеер или стереопару целиком.",
-            "transfer_unsupported": "Эти плееры не поддерживают передачу с текущей позиции.",
-            "transfer_unconfirmed": "Новый плеер не подтвердил трек или позицию. Исходный не останавливали.",
-            "transfer_uncertain": "Проверьте оба плеера. Остановка не подтверждена.",
-        }.get(str(error), "Zvuk не подтвердил операцию.")
-        connection.send_error(msg["id"], str(error), reason)
+        code = str(error)
+    except ZvukError as error:
+        code = sdk_error_key(error)
     except Unauthorized:
-        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+        code = "unauthorized"
     except Exception:
-        connection.send_error(msg["id"], "zvuk_error", "Не удалось выполнить запрос к Zvuk.")
+        code = "zvuk_error"
     else:
         connection.send_result(msg["id"], result)
+        return
+
+    # HA clients can pick their own language. Supply a localized fallback for
+    # panels which still display only the message field.
+    translations = await async_get_translations(hass, hass.config.language, "exceptions", {DOMAIN})
+    prefix = f"component.{DOMAIN}.exceptions."
+    if f"{prefix}{code}.message" not in translations:
+        code = "zvuk_error"
+    reason = translations.get(f"{prefix}{code}.message", "The request to Zvuk failed.")
+    connection.send_error(msg["id"], code, reason, translation_domain=DOMAIN, translation_key=code)
 
 
 def register(hass):

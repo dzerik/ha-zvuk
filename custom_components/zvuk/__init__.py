@@ -6,9 +6,10 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse
-from homeassistant.exceptions import ServiceValidationError, Unauthorized
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
+from zvuk_api import ZvukError
 
 from . import websocket_api
 from .access import target
@@ -16,6 +17,7 @@ from .account_view import register_account_view
 from .const import DOMAIN
 from .music_account import AccountError
 from .runtime import Runtime, runtime
+from .sdk_errors import sdk_error_key
 from .stream import StreamView
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -91,6 +93,8 @@ async def _handle(call: ServiceCall):
             "not_connected",
             "account_changed",
             "expired",
+            "track_unavailable",
+            "playlist_changed",
             "stream_busy",
             "invalid_stream",
             "short_stream",
@@ -99,6 +103,14 @@ async def _handle(call: ServiceCall):
         ):
             code = "zvuk_error"
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key=code) from None
+    except ZvukError as error:
+        key = sdk_error_key(error)
+        failure = (
+            HomeAssistantError
+            if key in {"cannot_connect", "zvuk_error", "section_unavailable"}
+            else ServiceValidationError
+        )
+        raise failure(translation_domain=DOMAIN, translation_key=key) from None
     except Exception:
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="zvuk_error"

@@ -125,6 +125,72 @@
     },
     "short_stream": {
       "message": "Only a track preview was available. Check the subscription."
+    },
+    "invalid_catalogue_page": {
+      "message": "Invalid catalogue page."
+    },
+    "invalid_search": {
+      "message": "Enter a search term of 1–200 characters."
+    },
+    "section_unavailable": {
+      "message": "This section of Zvuk is unavailable."
+    },
+    "not_found": {
+      "message": "The requested item was not found."
+    },
+    "invalid_args": {
+      "message": "Check the request parameters."
+    },
+    "export_unavailable": {
+      "message": "This track has no permitted file source."
+    },
+    "export_failed": {
+      "message": "Could not save the audio file to the HA media library."
+    },
+    "export_exists": {
+      "message": "This file is already in the HA media library."
+    },
+    "queue_changed": {
+      "message": "The queue changed. Refresh the list."
+    },
+    "resume_unconfirmed": {
+      "message": "The speaker did not confirm the resume position."
+    },
+    "transfer_busy": {
+      "message": "Select an idle player or the entire stereo pair."
+    },
+    "transfer_unsupported": {
+      "message": "These players do not support position transfer."
+    },
+    "transfer_unconfirmed": {
+      "message": "The destination did not confirm playback. The source is still playing."
+    },
+    "transfer_uncertain": {
+      "message": "Check both players. The source did not confirm that it stopped."
+    },
+    "track_unavailable": {
+      "message": "This track is unavailable for your account."
+    },
+    "playlist_changed": {
+      "message": "The playlist changed. Reopen it."
+    },
+    "playlist_not_found": {
+      "message": "Playlist not found."
+    },
+    "playlist_not_owned": {
+      "message": "You can only edit your own playlists."
+    },
+    "playlist_deleted": {
+      "message": "The playlist was deleted."
+    },
+    "invalid_title": {
+      "message": "The title must be between 1 and 100 characters long."
+    },
+    "playlist_too_large": {
+      "message": "A playlist can contain up to 2,000 tracks."
+    },
+    "no_tracks": {
+      "message": "Select at least one track."
     }
   },
   "options": {
