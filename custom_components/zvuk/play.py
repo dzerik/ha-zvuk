@@ -48,7 +48,7 @@ NATIVE = {
 
 
 def _positive(v):
-    if type(v) not in (int, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", str(v)):
+    if not isinstance(v, (int, str)) or not re.fullmatch(r"[1-9][0-9]{0,19}", str(v)):
         raise vol.Invalid("Invalid Zvuk ID")
     return str(v)
 

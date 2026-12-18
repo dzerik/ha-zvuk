@@ -26,6 +26,14 @@ async def test_order(service):
     assert await resolve(service, sources=data, limit=3) == ["7", "4", "7"]
 
 
+async def test_endless_empty_pages_are_bounded(service):
+    get = service.catalogue.get_playlist
+    get.side_effect = [{"tracks": [], "next_offset": i + 1} for i in range(65)]
+    with pytest.raises(AccountError):
+        await resolve(service, source="playlist", content_id="21")
+    assert get.await_count <= 64
+
+
 async def test_pages_and_multiple_playlists(service):
     get = service.catalogue.get_playlist
     get.side_effect = [

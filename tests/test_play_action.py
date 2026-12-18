@@ -53,6 +53,22 @@ async def test_revoke_mid_search(hass, entry, player, signed, hass_admin_user, m
     assert not calls
 
 
+def test_ids_from_automations_yaml():
+    from homeassistant.util.yaml import parse_yaml
+
+    from custom_components.zvuk.play import PLAY_SCHEMA
+
+    data = parse_yaml(
+        "player: media_player.kitchen\n"
+        "sources:\n"
+        "  - source: playlist\n"
+        '    content_id: "8184720"\n'
+        "  - source: tracks\n"
+        '    track_ids: ["23", "23"]\n'
+    )
+    assert PLAY_SCHEMA(data)["sources"] == data["sources"]
+
+
 @pytest.mark.parametrize(
     "data",
     [

@@ -59,17 +59,20 @@ async def _filtered(catalogue, ids, policy):
 async def _playlist(catalogue, cid):
     offset = 0
     tracks = []
-    while offset < 100000 and len(tracks) < MAX_TRACKS:
+    # A full 2000-track list normally takes 42 pages. Bound sparse responses too.
+    for _ in range(64):
         page = await catalogue.get_playlist(cid, offset)
         if not page or not isinstance(page.get("tracks"), list):
             raise AccountError("section_unavailable")
         tracks.extend(_ids(page["tracks"]))
         after = page.get("next_offset")
-        if after is None:
+        if after is None or len(tracks) >= MAX_TRACKS:
             break
         if type(after) is not int or after <= offset or after > 100000:
             raise AccountError("invalid_args")
         offset = after
+    else:
+        raise AccountError("section_unavailable")
     return tracks[:MAX_TRACKS]
 
 
