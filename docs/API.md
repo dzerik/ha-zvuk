@@ -50,3 +50,53 @@
 Медиабраузер открывается по `media-source://zvuk`. Для трека доступен путь `media-source://zvuk/track/33956259`. Личные разделы и разрешение потока работают только при наличии пользователя HTTP или WebSocket. Для автоматизаций используйте штатные действия Zvuk.
 
 Сервер SBoom при наличии интеграции использует `hass.data["zvuk_account_api"]` для личного радио и караоке. При изменении профиля или выгрузке срабатывает сигнал `zvuk_account_changed` с ID владельца. Импорт кода SBoom и обращение браузера к API провайдера не нужны.
+
+## Источники автоматизаций
+
+Действие `zvuk.play` работает без панели. Обязателен один `player`. Задайте либо один `source`, либо `sources` из нескольких музыкальных источников. Идентификаторы объектов — строки из цифр. Актуальный состав разрешается при каждом запуске. Для внешнего выхода администратор заранее назначает плеер в параметрах Zvuk. Действия с пользователем используют только его профиль. Смена профиля или плеера во время подготовки прерывает запуск.
+
+| source | Параметры |
+| --- | --- |
+| track, artist, release, playlist, personal_playlist | content_id или упорядоченные content_ids |
+| tracks | track_ids, до 2000 записей, включая повторы |
+| favorites, history | Синхронизация коллекции при запуске |
+| search | query до 200 знаков. До 100 результатов |
+| recommendations | Первая подборка «Для вас» или её конкретный content_id |
+| related, radio_track, radio_artist, radio_release, radio_playlist | content_id либо content_ids исходных объектов |
+| personal | Непрерывный «Мой поток» при одиночном запуске без limit, shuffle и строгого фильтра. В остальных случаях порция треков. В options разрешены mood, energy, popular от 0 до 1, vocal 0 или 1, language russian или foreign и genres до 10 кодов |
+| wave | Порция музыки. В options допустимы mood и energy от 0 до 1, popular 0 либо 1 |
+| named_wave | Текущая порция волны по content_id или content_ids из каталога |
+| kids | Детская волна. Только childParam=child при explicit=false |
+| station | Прямой эфир по content_id на совместимом внешнем выходе. URL определяется при запуске |
+| book, chapter, podcast, episode | content_id книги, главы, подкаста или выпуска. Для книги resume разрешает использовать закладку, при её отсутствии выбирается первая глава. Для подкаста берётся первый доступный выпуск |
+
+До 20 исходных объектов за один вызов. Сначала объединяются списки, затем применяется общий content_filter, shuffle и limit от 1 до 2000. Для clean нужны явные данные об отсутствии explicit. Для kids дополнительно нужна детская маркировка. Недостающие метки исключают трек. Фильтры не управляют настройками родительского контроля самого сервиса. Эфир, речь и нативный запуск не поддерживают отбор треков, смешивание и перемешивание. Для внешнего плеера можно передать transcode. Станция прямого эфира передаётся без перекодирования.
+
+Нативные плееры SBoom принимают track, artist, release, playlist, book, podcast по одному ID или search по запросу. Адрес устройства извлекается из реестра HA. На колонке состав выбирает её собственный аккаунт. Динамические личные списки требуют внешнего выхода.
+
+Команда `zvuk/automation_catalogue` возвращает открытые waves и searches. Поле player доступно только для собственной привязки администратора. Возможность конструктора обозначена automations в списке features.
+
+Пример элемента списка [автоматизаций HA](https://www.home-assistant.io/docs/automation/yaml/). Замените выход и имя события на свои.
+
+```yaml
+- id: zvuk_kitchen_mix
+  alias: Музыка на кухне
+  triggers:
+    - trigger: event
+      event_type: kitchen_music
+  actions:
+    - action: zvuk.play
+      data:
+        player: media_player.kitchen
+        sources:
+          - source: favorites
+          - source: personal
+            options:
+              genres: [rock, metal]
+              energy: 0.8
+              mood: 0.6
+        content_filter: clean
+        shuffle: true
+        limit: 25
+  mode: single
+```

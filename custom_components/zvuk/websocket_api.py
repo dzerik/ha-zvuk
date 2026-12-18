@@ -16,6 +16,7 @@ from .access import target
 from .const import DOMAIN
 from .music_account import AccountError, get_accounts
 from .music_library import library_request
+from .play_sources import automation_catalogue
 from .queue_store import OPTIONS, SOURCE
 from .runtime import runtime
 from .sdk_errors import sdk_error_key
@@ -49,6 +50,7 @@ _TYPES = {
         vol.Optional("confirm"): bool,
     },
     "capabilities": {},
+    "automation_catalogue": {},
     "search": {
         vol.Required("query"): _QUERY,
         vol.Optional("quick"): bool,
@@ -253,12 +255,14 @@ async def _dispatch(hass, connection, msg):
         return {
             "version": 1,
             "ready": ready,
-            "features": ["music", "catalogue", "account", "stream"] if ready else [],
+            "features": ["music", "catalogue", "account", "stream", "automations"] if ready else [],
         }
     if command == "account":
         return await _account(hass, user, msg)
     service = runtime(hass)
     client = service.catalogue
+    if command == "automation_catalogue":
+        return await automation_catalogue(service, user)
     if command == "discover":
         section = msg["section"]
         if section == "radio":

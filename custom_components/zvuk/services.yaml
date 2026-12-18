@@ -43,3 +43,77 @@ hide:
 
 library_counts:
   fields: {}
+
+play:
+  fields:
+    player: *player
+    source:
+      selector:
+        select:
+          options:
+            - track
+            - tracks
+            - favorites
+            - history
+            - search
+            - release
+            - artist
+            - playlist
+            - personal_playlist
+            - recommendations
+            - personal
+            - wave
+            - named_wave
+            - kids
+            - related
+            - radio_artist
+            - radio_track
+            - radio_release
+            - radio_playlist
+            - station
+            - book
+            - chapter
+            - podcast
+            - episode
+    content_id:
+      selector:
+        text:
+    content_ids:
+      selector:
+        text:
+          multiple: true
+    track_ids:
+      selector:
+        text:
+          multiple: true
+    query:
+      selector:
+        text:
+    options:
+      selector:
+        object:
+    sources:
+      selector:
+        object:
+          multiple: true
+    content_filter:
+      selector:
+        select:
+          options:
+            - default
+            - clean
+            - kids
+    shuffle:
+      selector:
+        boolean:
+    limit:
+      selector:
+        number:
+          min: 1
+          max: 2000
+          step: 1
+          mode: box
+    resume:
+      selector:
+        boolean:
+    transcode: *transcode

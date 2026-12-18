@@ -18,6 +18,8 @@ from .access import target
 from .account_view import register_account_view
 from .const import DOMAIN
 from .music_account import AccountError
+from .play import PLAY_SCHEMA
+from .play import play as play_source
 from .runtime import Runtime, runtime
 from .sdk_errors import sdk_error_key
 from .stream import StreamView
@@ -30,6 +32,7 @@ _PLAYER = cv.entity_domain("media_player")
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register actions and HTTP/WS endpoints once for this HA instance."""
     websocket_api.register(hass)
+    hass.services.async_register(DOMAIN, "play", _handle, schema=PLAY_SCHEMA)
     register_account_view(hass)
     hass.http.register_view(StreamView())
     hass.services.async_register(
@@ -81,6 +84,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def _handle(call: ServiceCall):
     """Keep service failures free of upstream URLs, response text and credentials."""
     try:
+        if call.service == "play":
+            await play_source(call)
+            return None
         if call.service in ("play_track", "play_queue"):
             await _play(call)
             return None
@@ -90,6 +96,11 @@ async def _handle(call: ServiceCall):
     except AccountError as error:
         code = str(error)
         if code not in (
+            "empty_selection",
+            "invalid_args",
+            "section_unavailable",
+            "playlist_too_large",
+            "sboom_missing",
             "not_loaded",
             "invalid_player",
             "not_connected",

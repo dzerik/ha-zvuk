@@ -138,7 +138,7 @@ async def test_ws_capabilities_and_isolation(
     assert (await send("capabilities"))["result"] == {
         "version": 1,
         "ready": True,
-        "features": ["music", "catalogue", "account", "stream"],
+        "features": ["music", "catalogue", "account", "stream", "automations"],
     }
     lookup = AsyncMock(return_value={"tracks": [{"id": "42"}]})
     monkeypatch.setattr(entry.runtime_data.catalogue, "search", lookup)

@@ -39,7 +39,9 @@ async def _public_source(sources: list[str]) -> str:
     raise AccountError("invalid_stream")
 
 
-async def play_station(hass, service, context, player: str, content_id: str) -> dict:
+async def play_station(
+    hass, service, context, player: str, content_id: str, *, verify=None
+) -> dict:
     """Resolve the selected station at play time without creating an audio ticket."""
     destination = await target(hass, context, player)
     if destination.native or not hass.services.has_service("media_player", "play_media"):
@@ -52,6 +54,8 @@ async def play_station(hass, service, context, player: str, content_id: str) -> 
         title = station.get("title") or "Zvuk"
         if await target(hass, context, player) != destination:
             raise AccountError("invalid_player")
+        if verify:
+            await verify()
         if service.closed or not valid():
             raise AccountError("queue_changed")
         await hass.services.async_call(

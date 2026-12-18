@@ -1,0 +1,163 @@
+"""Dynamic service actions go through the same checks as interactive playback."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+import voluptuous as vol
+from homeassistant.core import Context
+from homeassistant.exceptions import ServiceValidationError
+from pytest_homeassistant_custom_component.common import async_mock_service
+
+from custom_components.zvuk.access import target
+
+from . import test_standalone as standalone
+
+entry, player, signed = standalone.entry, standalone.player, standalone.signed
+
+pytestmark = pytest.mark.usefixtures("enable_custom_integrations")
+
+
+async def run(hass, entity, ctx=None, **data):
+    await hass.services.async_call(
+        "zvuk", "play", dict(player=entity, **data), blocking=True, context=ctx
+    )
+
+
+async def test_grant_and_favorites(hass, entry, player, signed, hass_admin_user):
+    calls = async_mock_service(hass, "media_player", "play_media")
+    rt = entry.runtime_data
+    ctx = Context(user_id=hass_admin_user.id)
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, source="favorites")
+    assert not calls
+    await rt.accounts.authorize(ctx.user_id, signed["revision"], await target(hass, ctx, player))
+    await run(hass, player, source="favorites")
+    assert len(calls) == 1 and calls[0].context.user_id == ctx.user_id
+    assert rt.queues.active[player].source["kind"] == "favorites"
+
+
+async def test_revoke_mid_search(hass, entry, player, signed, hass_admin_user, monkeypatch):
+    calls = async_mock_service(hass, "media_player", "play_media")
+    rt = entry.runtime_data
+    ctx = Context(user_id=hass_admin_user.id)
+    await rt.accounts.authorize(ctx.user_id, signed["revision"], await target(hass, ctx, player))
+
+    async def find(*a, **kw):
+        status = await rt.accounts.status(ctx.user_id)
+        await rt.accounts.authorize(ctx.user_id, status["revision"], None)
+        return {"tracks": [{"id": "42"}]}
+
+    monkeypatch.setattr(rt.catalogue, "search", find)
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, source="search", query="AC/DC")
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"source": "search"},
+        {"source": "track", "content_id": "0"},
+        {"source": "tracks", "track_ids": []},
+        {"source": "artist", "content_id": "8", "query": "x"},
+        {"source": "personal", "options": {"genres": ["x"] * 11}},
+        {"source": "favorites", "options": {"mood": 1}},
+        {"source": "station", "content_id": "4", "content_filter": "kids"},
+        {"source": "chapter", "content_id": "5", "shuffle": True},
+        {"source": "station", "content_ids": ["1", "2"]},
+        {"source": "personal", "options": {"genres": ["rock"], "vocal": True}},
+        {"sources": [{"source": "book", "content_id": "1"}]},
+        {"source": "track", "content_id": "42", "limit": True},
+        {"source": "search", "query": " "},
+        {"source": "favorites", "user_id": "123"},
+        {"source": "wave", "options": {"genres": ["rock"]}},
+        {"source": "search", "query": "foo", "sources": []},
+    ],
+)
+async def test_bad_parameters(hass, entry, player, data):
+    with pytest.raises(vol.Invalid):
+        await run(hass, player, **data)
+
+
+@pytest.mark.parametrize(
+    "source", ["book", "podcast", "chapter", "episode", "personal", "station", "tracks"]
+)
+async def test_routes(hass, entry, player, signed, hass_admin_user, source, monkeypatch):
+    from custom_components.zvuk import play
+
+    rt = entry.runtime_data
+    ctx = Context(user_id=hass_admin_user.id)
+    q = AsyncMock()
+    monkeypatch.setattr(rt.queues, "request", q)
+    monkeypatch.setattr(play, "spoken_request", AsyncMock(return_value={"items": [{"id": "6"}]}))
+    station = AsyncMock()
+    monkeypatch.setattr(play, "play_station", station)
+    params = {"content_id": "7"}
+    if source == "personal":
+        params = {"options": {"genres": ["rock", "metal"], "vocal": 0}}
+    if source == "tracks":
+        params = {"track_ids": ["4", "3", "3"]}
+    if source == "book":
+        params["resume"] = True
+        monkeypatch.setattr(
+            rt.queues, "bookmark", AsyncMock(return_value={"chapter_id": "6", "position": 60})
+        )
+    await run(hass, player, ctx, source=source, **params)
+    if source == "station":
+        assert station.await_count == 1 and not q.called
+        return
+    msg = q.await_args.args[1]
+    if source == "tracks":
+        assert msg["track_ids"] == ["4", "3", "3"]
+    elif source == "personal":
+        assert msg["action"] == "personal" and msg["options"]["vocal"] == 0
+    else:
+        assert msg["spoken_kind"] == ("chapter" if source in ("book", "chapter") else "episode")
+        assert msg["track_ids"] == (["6"] if source in ("book", "podcast") else ["7"])
+        if source == "book":
+            assert msg["resume_chapter"] is True
+
+
+async def test_native_target(hass, entry, monkeypatch):
+    from custom_components.zvuk import play
+    from custom_components.zvuk.access import Target
+
+    player = "media_player.sber"
+    monkeypatch.setattr(
+        play, "target", AsyncMock(return_value=Target(player, "r", "sboom_ha", "speaker"))
+    )
+    calls = async_mock_service(hass, "sboom_ha", "play_music")
+    await run(hass, player, source="playlist", content_id="18")
+    assert dict(calls[0].data) == {"kind": "playlist", "id": "18", "device_id": "speaker"}
+    for d in (dict(source="favorites"), dict(source="search", query="abc", content_filter="kids")):
+        with pytest.raises(ServiceValidationError):
+            await run(hass, player, **d)
+    assert len(calls) == 1
+
+
+async def test_named_wave_and_catalogue(
+    hass, entry, hass_ws_client, player, hass_admin_user, signed, monkeypatch
+):
+    s = entry.runtime_data
+    q = AsyncMock()
+    monkeypatch.setattr(s.queues, "request", q)
+
+    async def lookup(doc, **params):
+        if "availableWaves" in doc:
+            return {
+                "wave": {"availableWaves": [{"id": "6", "title": "Джаз", "private": "x"}]},
+                "popularSearches": {"items": [{"text": "Queen"}]},
+            }
+        assert params["input"]["waveId"] == "6" and "T" in params["input"]["localtime"]
+        return {"wave": {"waveContent": [{"content": {"id": "3", "__typename": "Track"}}]}}
+
+    monkeypatch.setattr(s.catalogue, "catalogue", lookup)
+    client = await hass_ws_client()
+    await client.send_json_auto_id({"type": "zvuk/automation_catalogue"})
+    result = (await client.receive_json())["result"]
+    assert result["waves"] == [{"id": "6", "title": "Джаз"}]
+    assert result["searches"] == ["Queen"]
+    await run(
+        hass, player, Context(user_id=hass_admin_user.id), source="named_wave", content_id="6"
+    )
+    assert q.await_args.args[1]["track_ids"] == ["3"]
