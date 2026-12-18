@@ -267,9 +267,8 @@ async def test_personal_sboom_grant_and_genres(hass, entry, signed, hass_admin_u
         form = await options.async_configure(menu["flow_id"], {"next_step_id": "automation"})
         result = await options.async_configure(form["flow_id"], {"player": player})
         assert result["type"] == FlowResultType.CREATE_ENTRY
-    for extra in ({"limit": 1}, {"transcode": True}, {"content_filter": "kids"}, {"shuffle": True}):
-        with pytest.raises(ServiceValidationError):
-            await run(hass, player, **selection, **extra)
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, **selection, transcode=True)
     await run(hass, player, **selection)
     private.flow.assert_awaited_once_with(options=selection["options"])
     assert len(recent) == 1 and not calls
@@ -282,6 +281,53 @@ async def test_personal_sboom_grant_and_genres(hass, entry, signed, hass_admin_u
     del hass.data["sboom_ha.play_personal"]
     with pytest.raises(ServiceValidationError):
         await run(hass, player, Context(user_id=hass_admin_user.id), **selection)
+
+
+async def test_sboom_shared_resolution(hass, entry, signed, hass_admin_user, monkeypatch):
+    from custom_components.zvuk import play
+    from custom_components.zvuk.access import Target
+
+    dest = Target("media_player.boom", "record", "sboom_ha", "speaker")
+    monkeypatch.setattr(play, "target", AsyncMock(return_value=dest))
+    rt = entry.runtime_data
+    await rt.accounts.authorize(hass_admin_user.id, signed["revision"], dest)
+    monkeypatch.setattr(rt.catalogue, "get_tracks", AsyncMock(return_value=[]))
+    ancient = async_mock_service(hass, "sboom_ha", "play_music")
+    pages = []
+
+    async def start(entity, user, flow, verify):
+        assert entity == dest.entity_id and user.id == hass_admin_user.id
+        pages.append(await flow())
+
+    hass.data["sboom_ha.play_personal"] = start
+    await run(
+        hass,
+        dest.entity_id,
+        sources=[
+            {"source": "tracks", "track_ids": ["1", "2", "1"]},
+            {"source": "favorites"},
+        ],
+    )
+    assert [t["id"] for t in pages[0]["tracks"]] == ["1", "2", "1", "42"]
+    assert pages[0]["source"] == "selection" and pages[0]["last"]
+    monkeypatch.setattr(
+        rt.catalogue,
+        "catalogue",
+        AsyncMock(
+            return_value={
+                "getTracks": [
+                    {"id": "2", "explicit": False, "childParam": "child"},
+                    {"id": "3", "explicit": True},
+                ]
+            }
+        ),
+    )
+    await run(hass, dest.entity_id, source="track", content_ids=["2", "3"], content_filter="kids")
+    assert [t["id"] for t in pages[1]["tracks"]] == ["2"]
+    for source in ("station", "episode", "chapter"):
+        with pytest.raises(ServiceValidationError):
+            await run(hass, dest.entity_id, source=source, content_id="42")
+    assert len(pages) == 2 and not ancient
 
 
 async def test_native_target(hass, entry, monkeypatch):

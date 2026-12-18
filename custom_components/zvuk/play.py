@@ -225,6 +225,12 @@ async def _speech(service, owner, data):
     return {**message, "track_ids": [_positive(cid)]}
 
 
+def _modified(data):
+    return (
+        "limit" in data or data.get("shuffle") or data.get("content_filter", "default") != "default"
+    )
+
+
 async def _native_profile(service, data, owner, revision, verify):
     """Feed SBoom IDs in small pages. Only personal radio can request new recommendations."""
     hass = service.hass
@@ -234,7 +240,7 @@ async def _native_profile(service, data, owner, revision, verify):
     user = await hass.auth.async_get_user(owner)
     options = data.get("options", {})
     ids = None
-    if data["source"] == "favorites":
+    if data.get("source") != "personal" or _modified(data):
         ids = await resolve_tracks(service, owner, revision, data)
 
     async def flow():
@@ -250,7 +256,8 @@ async def _native_profile(service, data, owner, revision, verify):
             by_id = {str(card["id"]): card for card in cards}
             rows = [by_id.get(tid, {"id": tid}) for tid in batch]
             del ids[: len(batch)]
-            page = {"tracks": rows, "source": "favorites", "last": not ids}
+            source = "favorites" if data.get("source") == "favorites" else "selection"
+            page = {"tracks": rows, "source": source, "last": not ids}
         await verify()
         return page
 
@@ -267,17 +274,15 @@ async def play(call):
     player = data["player"]
     destination = await target(hass, context, player)
     if destination.native:
-        if data.get("source") not in {"personal", "favorites"}:
-            return await _native(hass, context, destination, data)
-        if data.get("transcode") or (
-            data["source"] == "personal"
-            and (
-                "limit" in data
-                or data.get("shuffle")
-                or data.get("content_filter", "default") != "default"
-            )
-        ):
+        kind = data.get("source")
+        if data.get("transcode") or kind in {"station", "episode", "chapter"}:
             raise AccountError("invalid_player")
+        if kind in {"book", "podcast"} or (
+            (kind in NATIVE or kind == "search")
+            and "content_ids" not in data
+            and not _modified(data)
+        ):
+            return await _native(hass, context, destination, data)
     service = runtime(hass)
     delegated = context.user_id is None
     if delegated:
@@ -321,12 +326,7 @@ async def play(call):
     async with asyncio.timeout(90):
         if kind in SPOKEN:
             msg.update(await _speech(service, owner, data))
-        elif (
-            kind == "personal"
-            and "limit" not in data
-            and not data.get("shuffle")
-            and data.get("content_filter", "default") == "default"
-        ):
+        elif kind == "personal" and not _modified(data):
             msg.update(action="personal", options=data.get("options", {}))
         else:
             msg["track_ids"] = await resolve_tracks(service, owner, revision, data)

@@ -325,7 +325,7 @@
       },
       "automation": {
         "title": "Authorize automation playback",
-        "description": "Any HA automation without a user can use your profile to play music on this player only. On SBoom this enables Favorites and My Flow. Leave empty to revoke access.",
+        "description": "Any HA automation without a user can use your profile to play music on this player only. On SBoom this enables personal music and track selections. Leave empty to revoke access.",
         "data": {
           "player": "External player"
         }
