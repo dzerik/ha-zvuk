@@ -351,6 +351,8 @@ async def test_spoken_stream_is_typed_and_never_rated_as_track(
     )
     assert (await ws.receive_json())["success"]
     api.spoken_stream.assert_awaited_once_with("42", kind)
+    await ws.send_json_auto_id({"type": "zvuk/queue", "action": "status", "player": player})
+    assert (await ws.receive_json())["result"]["media_kind"] == kind
     assert len(calls) == 1
     hass.states.async_set(
         player,

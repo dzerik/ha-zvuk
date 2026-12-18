@@ -345,7 +345,7 @@ class Queues:
         scope.callback(self.hass.bus.async_listen(EVENT_CALL_SERVICE, command))
         return valid
 
-    async def request(self, context, msg, *, completed=None, grant=None):
+    async def request(self, context, msg, *, completed=None, grant=None, verify=None):
         """Handle a user command, or advance once from the exact prior session."""
         player = msg["player"]
         if msg["action"] == "transfer":
@@ -380,7 +380,7 @@ class Queues:
                 if not mine:
                     return await self._saved_request(context, destination, msg, start_valid)
                 if action == "status":
-                    return q.snapshot()
+                    return {**q.snapshot(), "media_kind": q.ticket.track.get("kind", "track")}
                 if action == "restore" or msg.get("revision") != q.revision:
                     raise AccountError("queue_changed")
                 self._remove(player, revoke=False)
@@ -511,6 +511,8 @@ class Queues:
                     or chapter["position"] >= (ticket.track.get("duration") or 0) - 10
                 ):
                     raise AccountError("queue_changed")
+                if verify is not None:
+                    await verify()
                 if not await self._send(
                     context,
                     destination,
@@ -567,7 +569,9 @@ class Queues:
         else:
             matches = False
         if msg["action"] == "status":
-            return deepcopy(saved["snapshot"]) if matches else _empty_snapshot()
+            if matches:
+                return {**deepcopy(saved["snapshot"]), "media_kind": saved["kind"]}
+            return _empty_snapshot()
         if not matches or saved["snapshot"]["revision"] != msg.get("revision"):
             raise AccountError("queue_changed")
         if msg["action"] == "clear":

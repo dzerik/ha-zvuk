@@ -53,6 +53,31 @@ async def test_revoke_mid_search(hass, entry, player, signed, hass_admin_user, m
     assert not calls
 
 
+async def test_automation_rights_lost_while_preparing_stream(
+    hass, entry, player, signed, hass_admin_user, monkeypatch
+):
+    from custom_components.zvuk.music_account import AccountError
+
+    rt = entry.runtime_data
+    ctx = Context(user_id=hass_admin_user.id)
+    await rt.accounts.authorize(ctx.user_id, signed["revision"], await target(hass, ctx, player))
+    calls = async_mock_service(hass, "media_player", "play_media")
+    original = rt.streams.prepare
+
+    async def lose_rights(*args, **kwargs):
+        ticket = await original(*args, **kwargs)
+        # Losing admin privileges need not invalidate an active session or its revision.
+        monkeypatch.setattr(
+            rt.accounts, "automation_owner", AsyncMock(side_effect=AccountError("not_connected"))
+        )
+        return ticket
+
+    monkeypatch.setattr(rt.streams, "prepare", lose_rights)
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, source="favorites")
+    assert not calls and not rt.streams.tickets
+
+
 def test_ids_from_automations_yaml():
     from homeassistant.util.yaml import parse_yaml
 
@@ -132,6 +157,36 @@ async def test_routes(hass, entry, player, signed, hass_admin_user, source, monk
         assert msg["track_ids"] == (["6"] if source in ("book", "podcast") else ["7"])
         if source == "book":
             assert msg["resume_chapter"] is True
+
+
+async def test_podcast_skips_empty_first_page(monkeypatch, entry):
+    from custom_components.zvuk import play
+
+    fetch = AsyncMock(side_effect=[{"items": [], "next_offset": 48}, {"items": [{"id": "42"}]}])
+    monkeypatch.setattr(play, "spoken_request", fetch)
+    result = await play._speech(entry.runtime_data, "u", {"source": "podcast", "content_id": "4"})
+    assert result == {"track_ids": ["42"], "spoken_kind": "episode"}
+    assert fetch.await_args.args[1]["offset"] == 48
+
+
+async def test_native_search_rechecks_player_before_sending(hass, entry, monkeypatch):
+    from custom_components.zvuk import play
+    from custom_components.zvuk.access import Target
+
+    player = "media_player.sber"
+    original = Target(player, "r", "sboom_ha", "speaker")
+    other = Target(player, "changed", "sboom_ha", "speaker")
+    monkeypatch.setattr(
+        play, "target", AsyncMock(side_effect=[original, other, original, original])
+    )
+    result = {"best": {"type": "artist", "id": "23"}}
+    monkeypatch.setattr(entry.runtime_data.catalogue, "search", AsyncMock(return_value=result))
+    calls = async_mock_service(hass, "sboom_ha", "play_music")
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, source="search", query="AC/DC")
+    assert not calls
+    await run(hass, player, source="search", query="AC/DC")
+    assert dict(calls[0].data) == {"kind": "artist", "id": "23", "device_id": "speaker"}
 
 
 async def test_native_target(hass, entry, monkeypatch):

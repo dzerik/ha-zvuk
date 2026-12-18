@@ -170,11 +170,25 @@ async def _native(hass, context, destination, data):
         raise AccountError("invalid_player")
     if not hass.services.has_service("sboom_ha", "play_music"):
         raise AccountError("sboom_missing")
-    params = (
-        {"query": data["query"]}
-        if kind == "search"
-        else {"id": data["content_id"], "kind": NATIVE[kind]}
-    )
+    if kind == "search":
+        async with asyncio.timeout(90):
+            page = await runtime(hass).catalogue.search(data["query"], limit=1)
+        if await target(hass, context, destination.entity_id) != destination:
+            raise AccountError("invalid_player")
+        best = page.get("best") or {}
+        types = ("artist", "release", "track", "playlist")
+        if best.get("type") in types and best.get("id"):
+            kind, content_id = best["type"], best["id"]
+        else:
+            for candidate in types:
+                if rows := page.get(candidate + "s"):
+                    kind, content_id = candidate, rows[0]["id"]
+                    break
+            else:
+                raise AccountError("empty_selection")
+    else:
+        content_id = data["content_id"]
+    params = {"id": _positive(content_id), "kind": NATIVE[kind]}
     await hass.services.async_call(
         "sboom_ha",
         "play_music",
@@ -194,10 +208,20 @@ async def _speech(service, owner, data):
             cid = mark["chapter_id"]
             message["resume_chapter"] = True
         else:
-            page = await spoken_request(service.catalogue, {"action": kind, "content_id": cid})
-            if not page.get("items"):
-                raise AccountError("empty_selection")
-            cid = str(page["items"][0]["id"])
+            offset = 0
+            for _ in range(64):
+                page = await spoken_request(
+                    service.catalogue, {"action": kind, "content_id": cid, "offset": offset}
+                )
+                if page.get("items"):
+                    cid = str(page["items"][0]["id"])
+                    break
+                after = page.get("next_offset")
+                if type(after) is not int or after <= offset:
+                    raise AccountError("empty_selection")
+                offset = after
+            else:
+                raise AccountError("section_unavailable")
     return {**message, "track_ids": [_positive(cid)]}
 
 
@@ -256,4 +280,4 @@ async def play(call):
         else:
             msg["track_ids"] = await resolve_tracks(service, owner, revision, data)
     await verify()
-    await service.queues.request(context, msg, grant=(destination, revision))
+    await service.queues.request(context, msg, grant=(destination, revision), verify=verify)
