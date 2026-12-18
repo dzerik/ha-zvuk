@@ -10,6 +10,7 @@ from python_zvuk import ZvukClient
 from .const import DOMAIN
 from .music_account import AccountError, MusicAccounts
 from .queue import Queues
+from .signin import SignIn
 from .stream import Streams
 
 
@@ -22,6 +23,7 @@ class Runtime:
             language=hass.config.language, ssl_context=get_default_context()
         )
         self.accounts = MusicAccounts(hass, device_id=device_id, on_change=self._invalidate)
+        self.login = SignIn(hass, self.accounts, device_id)
         self.streams = Streams(hass, self.accounts)
         self.queues = Queues(hass, self.streams)
         self.closed = False
@@ -37,7 +39,8 @@ class Runtime:
             return
         self.closed = True
         self.hass.data.pop("zvuk_account_api", None)
-        self.queues.close()
+        await self.login.close()
+        await self.queues.async_close()
         await self.streams.close()
         await self.accounts.close()
         await self.catalogue.aclose()

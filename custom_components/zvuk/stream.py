@@ -10,6 +10,7 @@ import secrets
 import socket
 import tempfile
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
@@ -19,7 +20,8 @@ from aiohttp.resolver import ThreadedResolver
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import Context
 from homeassistant.helpers.network import get_url
-from python_zvuk import DeviceLimitExceeded
+from python_zvuk import DeviceLimitExceeded, ZvukError
+from python_zvuk.audio import AudioInfo
 from python_zvuk.zvuk_catalogue import USER_AGENT
 from yarl import URL
 
@@ -28,6 +30,8 @@ from .music_account import AccountError
 
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_TICKETS = 8
+_PRELOAD_SECONDS = 45
+_SourceKey = tuple[str, str, str]
 _PATH = "/api/zvuk/stream.mp3"
 
 
@@ -129,6 +133,10 @@ def _verify_duration(path: Path, expected: float | None) -> None:
             offset = 10 + size
             if audio[3] == 4 and audio[5] & 16:
                 offset += 10
+        # Skip even large embedded artwork before probing the first complete frame.
+        info = AudioInfo.from_bytes(audio[offset : offset + 2048])
+        if (info.container, info.codec) != ("mp3", "mp3"):
+            raise AccountError("invalid_stream")
         while offset + 4 <= len(audio):
             sync, mode, rate = audio[offset : offset + 3]
             version = (mode >> 3) & 3
@@ -205,6 +213,28 @@ class Ticket:
     timer: asyncio.TimerHandle = field(repr=False)
 
 
+@dataclass(slots=True)
+class _Source:
+    url: str = field(repr=False)
+    track: dict = field(repr=False)
+    expires: float
+    timer: asyncio.TimerHandle = field(repr=False)
+
+
+def _preload_ttl(url: URL, track: dict) -> float:
+    """Reserve time to start downloading before a known signed-link expiry."""
+    ttl = float(_PRELOAD_SECONDS)
+    now = datetime.now(UTC)
+    try:
+        if expires := track.get("expires_at"):
+            ttl = min(ttl, (datetime.fromisoformat(expires) - now).total_seconds() - 5)
+        if epoch := url.query.get("Expires") or url.query.get("expires"):
+            ttl = min(ttl, int(epoch) - now.timestamp() - 5)
+    except (ValueError, TypeError, OverflowError):
+        return 0
+    return ttl
+
+
 class Streams:
     """Keep local playback independent of the lifetime of the upstream signed URL."""
 
@@ -212,6 +242,8 @@ class Streams:
         self.hass = hass
         self.accounts = accounts
         self.tickets: dict[str, Ticket] = {}
+        self._sources: dict[_SourceKey, _Source] = {}
+        self._pending: dict[_SourceKey, asyncio.Future[bool]] = {}
         self._closed = False
         self._loading = 0
         self.on_discard = None
@@ -219,6 +251,57 @@ class Streams:
     def can_prefetch(self):
         """Leave capacity for explicit playback and transfer requests."""
         return not self._closed and not self._loading and len(self.tickets) < _MAX_TICKETS - 2
+
+    async def _resolve(self, key: _SourceKey, kind: str):
+        owner, revision, track_id = key
+        url, track = await self.accounts.request(
+            owner,
+            {"action": "_stream", "revision": revision, "content_id": track_id, "kind": kind},
+        )
+        return url, dict(track)
+
+    def _take(self, key: _SourceKey) -> _Source | None:
+        if source := self._sources.pop(key, None):
+            source.timer.cancel()
+            if source.expires > monotonic():
+                return source
+        return None
+
+    async def preload(self, owner: str, revision: str, track_id: str) -> None:
+        """Resolve only a short-lived source. No media or playback ticket is created."""
+        key = owner, revision, track_id
+        if not self.can_prefetch() or key in self._pending or len(self._pending) >= 3:
+            return
+        if cached := self._sources.get(key):
+            if cached.expires > monotonic():
+                return
+            self._take(key)
+        done = self._pending[key] = self.hass.loop.create_future()
+        try:
+            async with asyncio.timeout(8):
+                await self._validate(owner, revision, None)
+                url, track = await self._resolve(key, "track")
+                await self._validate(owner, revision, None)
+                if not done.done():
+                    self._remember(key, url, track)
+        except (AccountError, ZvukError, OSError, ValueError):
+            # The foreground request will resolve normally and report any failure.
+            return
+        finally:
+            if not done.done():
+                del self._pending[key]
+                done.set_result(True)
+
+    def _remember(self, key: _SourceKey, url: str, track: dict) -> None:
+        address = URL(url, encoded=True)
+        _check_url(address)
+        ttl = _preload_ttl(address, track)
+        if ttl <= 0:
+            return
+        if len(self._sources) >= _MAX_TICKETS:
+            self._take(next(iter(self._sources)))
+        timer = self.hass.loop.call_later(ttl, self._take, key)
+        self._sources[key] = _Source(url, track, monotonic() + ttl, timer)
 
     async def prepare(
         self, owner, revision, destination, track_id, *, transcode=False, kind="track"
@@ -231,15 +314,17 @@ class Streams:
         try:
             async with asyncio.timeout(90):
                 base = get_url(self.hass, allow_external=False, allow_cloud=False)
-                source, track = await self.accounts.request(
-                    owner,
-                    {
-                        "action": "_stream",
-                        "revision": revision,
-                        "content_id": track_id,
-                        "kind": kind,
-                    },
-                )
+                source_key = owner, revision, track_id
+                if kind == "track" and (pending := self._pending.get(source_key)):
+                    if not await asyncio.shield(pending):
+                        raise AccountError("account_changed")
+                if kind == "track" and source_key in self._sources:
+                    await self._validate(owner, revision, destination)
+                if kind == "track" and (cached := self._take(source_key)):
+                    source, track = cached.url, cached.track
+                else:
+                    source, track = await self._resolve(source_key, kind)
+                track.pop("expires_at", None)
                 directory = await asyncio.to_thread(tempfile.TemporaryDirectory, prefix="zvuk-")
                 path = Path(directory.name) / "track.mp3"
                 await _download(source, path)
@@ -293,7 +378,12 @@ class Streams:
         ):
             raise AccountError("invalid_player")
         state = await self.accounts.status(owner)
-        if self._closed or not state["connected"] or state["revision"] != revision:
+        if (
+            self._closed
+            or not state["connected"]
+            or state.get("expired")
+            or state["revision"] != revision
+        ):
             raise AccountError("account_changed")
 
     async def file(self, key: str) -> Path:
@@ -314,8 +404,17 @@ class Streams:
                 self.on_discard(ticket)
             self.hass.async_add_executor_job(ticket.directory.cleanup)
 
+    def _forget_sources(self, owner: str | None = None) -> None:
+        for key in list(self._pending):
+            if owner is None or key[0] == owner:
+                self._pending.pop(key).set_result(False)
+        for key in list(self._sources):
+            if owner is None or key[0] == owner:
+                self._take(key)
+
     def revoke(self, owner: str) -> None:
         """Revoke all capabilities of a replaced or disconnected profile."""
+        self._forget_sources(owner)
         for key, ticket in list(self.tickets.items()):
             if ticket.owner == owner:
                 self.discard(key)
@@ -323,6 +422,7 @@ class Streams:
     async def close(self):
         """Clean up outstanding tickets at unload and shutdown."""
         self._closed = True
+        self._forget_sources()
         for key in list(self.tickets):
             self.discard(key)
 

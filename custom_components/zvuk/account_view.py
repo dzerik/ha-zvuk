@@ -37,15 +37,23 @@ async def connect_response(hass, user, request):
         body = await request.json()
     except (ValueError, RecursionError, LookupError):
         return error("invalid_request", 400)
-    if not isinstance(body, dict) or set(body) != {"token", "revision"}:
+    if not isinstance(body, dict) or ("action" not in body and set(body) != {"token", "revision"}):
         return error("invalid_request", 400)
     try:
         async with asyncio.timeout(25):
-            status = await get_accounts(hass).connect(owner, body["token"], body["revision"])
+            if "action" in body:
+                from .runtime import runtime
+
+                status = await runtime(hass).login.request(owner, body)
+            else:
+                status = await get_accounts(hass).connect(owner, body["token"], body["revision"])
     except AccountError as exc:
         return error(str(exc), 409 if str(exc) == "account_changed" else 400)
     except Exception as exc:
-        from python_zvuk import DeviceLimitExceeded, PersonalAuthError
+        from python_zvuk import DeviceLimitExceeded, OperationError, PersonalAuthError
+
+        if isinstance(exc, OperationError) and exc.code in ("login_failed", "login_expired"):
+            return error(exc.code, 400)
 
         if isinstance(exc, DeviceLimitExceeded):
             return error("device_limit", 409)

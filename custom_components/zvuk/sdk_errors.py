@@ -4,6 +4,11 @@ from python_zvuk import ZvukError
 
 _ACTIONABLE = frozenset(
     {
+        "invalid_wave",
+        "invalid_prompt",
+        "invalid_section",
+        "atlas_unavailable",
+        "confirmation_required",
         "invalid_catalogue_page",
         "invalid_search",
         "device_limit",

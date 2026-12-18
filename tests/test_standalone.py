@@ -590,6 +590,7 @@ async def test_current_track_belongs_to_this_output_and_profile(
     report("playing", 5)
     ticket = manager.active[player].ticket
     expected = {"track_id": "42", "revision": ticket.revision, "index": 0, "can_next": True}
+    expected.update(entry_id=manager.active[player].entry_ids[0], source={"kind": "queue"})
     assert await current() == expected
     owner = ticket.owner
     ticket.owner = "other"

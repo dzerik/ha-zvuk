@@ -195,6 +195,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry[Runtime]) ->
     """Open the optional in-process account API used by SBoom radio and karaoke."""
     device_id = str(uuid5(NAMESPACE_URL, f"https://zvuk.com/installation/{entry.entry_id}"))
     entry.runtime_data = service = Runtime(hass, device_id=device_id)
+    await service.queues.async_load()
     hass.data["zvuk_account_api"] = service.accounts
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, service.close))
     return True

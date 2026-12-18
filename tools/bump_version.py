@@ -8,14 +8,16 @@ from pathlib import Path
 
 
 def bump(level: str) -> None:
-    """Increment a version, start or advance a patch beta, or finalize it."""
+    """Increment a version, start or advance a beta, or finalize it."""
     root = Path(__file__).resolve().parents[1]
     manifest = root / "custom_components/zvuk/manifest.json"
     readme = root / "README.md"
     current = json.loads(manifest.read_text())["version"]
     stable, _, pre = current.partition("b")
     numbers = [int(value) for value in stable.split(".")]
-    if level == "beta":
+    if level == "minor-beta":
+        version = f"{numbers[0]}.{numbers[1] + 1}.0b1"
+    elif level == "beta":
         if not pre:
             numbers[2] += 1
         version = ".".join(map(str, numbers)) + f"b{int(pre or 0) + 1}"

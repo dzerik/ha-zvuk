@@ -13,6 +13,7 @@ from python_zvuk import DeviceLimitExceeded, PersonalAuthError
 from .access import current_user, target
 from .const import DOMAIN
 from .music_account import AccountError, get_accounts
+from .runtime import runtime
 
 
 class ZvukConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -52,7 +53,7 @@ class ProfileOptions(OptionsFlow):
         except AccountError:
             return self.async_abort(reason="not_loaded")
         self._revision = status["revision"]
-        actions = ["connect"]
+        actions = ["qr", "connect"]
         if status["can_import"]:
             actions.append("import_sboom")
         if status["connected"]:
@@ -60,6 +61,39 @@ class ProfileOptions(OptionsFlow):
                 actions.append("automation")
             actions.append("disconnect")
         return self.async_show_menu(step_id="init", menu_options=actions)
+
+    _qr: dict[str, Any] | None = None
+
+    async def async_step_qr(self, user_input=None):
+        """Show the owner a one-time link in the standard options flow."""
+        user = current_user()
+        if not user or user.id != self._owner:
+            return self.async_abort(reason="unauthorized")
+        login = runtime(self.hass).login
+        errors = {}
+        try:
+            if self._qr is None:
+                self._qr = await login.request(
+                    user.id, {"action": "start", "revision": self._revision}
+                )
+            elif user_input is not None:
+                status = await login.request(
+                    user.id,
+                    {"action": "poll", "session": self._qr["session"], "revision": self._revision},
+                )
+                if status.get("connected"):
+                    self._qr = None
+                    return self.async_create_entry(title="", data={})
+                errors["base"] = "login_pending"
+        except Exception:
+            self._qr = None
+            return self.async_abort(reason="login_failed")
+        return self.async_show_form(
+            step_id="qr",
+            data_schema=vol.Schema({}),
+            description_placeholders={"url": self._qr["url"]},
+            errors=errors,
+        )
 
     async def async_step_connect(self, user_input=None):
         """Collect the Zvuk token only for the authenticated POST to this flow."""

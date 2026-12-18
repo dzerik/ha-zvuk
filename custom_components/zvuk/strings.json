@@ -194,6 +194,21 @@
     },
     "no_tracks": {
       "message": "Select at least one track."
+    },
+    "invalid_wave": {
+      "message": "Check the wave settings."
+    },
+    "invalid_prompt": {
+      "message": "Check the playlist description."
+    },
+    "invalid_section": {
+      "message": "This section is unavailable."
+    },
+    "atlas_unavailable": {
+      "message": "Taste map is unavailable for this profile."
+    },
+    "confirmation_required": {
+      "message": "Confirm this action first."
     }
   },
   "options": {
@@ -204,7 +219,8 @@
           "connect": "Connect or replace your account",
           "disconnect": "Disconnect my account",
           "import_sboom": "Import my profile from SBoom",
-          "automation": "Authorize automation playback"
+          "automation": "Authorize automation playback",
+          "qr": "Sign in with Zvuk"
         }
       },
       "connect": {
@@ -228,6 +244,10 @@
         "data": {
           "player": "External player"
         }
+      },
+      "qr": {
+        "title": "Sign in with Zvuk",
+        "description": "Open the [Zvuk sign-in page]({url}), approve sign-in, then return here and submit to check confirmation."
       }
     },
     "error": {
@@ -237,11 +257,13 @@
       "account_changed": "The account changed. Reopen options.",
       "entry_in_use": "This player already has a grant.",
       "invalid_player": "Select an available player. Queues and transcoding require an external player.",
-      "cannot_connect": "Cannot complete this action. Check the connection."
+      "cannot_connect": "Cannot complete this action. Check the connection.",
+      "login_pending": "Waiting for approval in Zvuk. Try again in a few seconds."
     },
     "abort": {
       "not_loaded": "Enable the Zvuk integration first.",
-      "unauthorized": "Sign in to Home Assistant with your own account."
+      "unauthorized": "Sign in to Home Assistant with your own account.",
+      "login_failed": "Sign-in expired or failed. Start again."
     }
   }
 }
