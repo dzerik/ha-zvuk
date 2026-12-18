@@ -1396,3 +1396,110 @@ async def test_station_resume_preserves_position(hass, player, station_run, hass
             case, ["play"]
         )
     await client.close()
+
+
+async def test_user_pause_near_end_survives_stale_playing(hass, player, station_run, station_clock):
+    manager, calls, report = station_run
+    report("playing", 153.4)
+    await hass.async_block_till_done()
+    async_mock_service(hass, "media_player", "media_pause")
+    await hass.services.async_call(
+        "media_player", "media_pause", {"entity_id": player}, blocking=True
+    )
+    report("paused", 153.75)
+    report("playing", 153.76)
+    report("paused", 153.75)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 1 and not station_clock
+    assert manager.active[player].index == 0
+    report("playing", 47)
+    report("playing", 48)
+    report("playing", 153.8)
+    report("paused", 154)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("change", ["incoming", "old", "late_old", "other", "confirmed_old"])
+async def test_switch_frame_order_and_sleep(
+    hass, player, station_run, hass_admin_user, change, monkeypatch
+):
+    manager, _, report = station_run
+    ctx = Context(user_id=hass_admin_user.id)
+    report("playing", 48)
+    await hass.async_block_till_done()
+    state = hass.states.get(player)
+    hass.states.async_set(player, "playing", {**state.attributes, "supported_features": 516031})
+    scheduled = []
+
+    def schedule(hass, delay, job):
+        scheduled.append(job)
+        return lambda: scheduled.remove(job)
+
+    monkeypatch.setattr("custom_components.zvuk.queue.async_call_later", schedule)
+    await manager.sleep(ctx, player, 15)
+    assert len(scheduled) == 1
+    now = 100
+    monkeypatch.setattr("custom_components.zvuk.queue.monotonic", lambda: now)
+    sent = []
+
+    async def play(call):
+        sent.append(call.data["media_content_id"])
+        if change == "incoming":
+            report("playing", 1, media_id=sent[0])
+            await asyncio.sleep(0)
+
+    hass.services.async_register("media_player", "play_media", play)
+    await manager.request(
+        ctx, {"player": player, "action": "next", "revision": manager.active[player].revision}
+    )
+    if change == "confirmed_old":
+        report("playing", 1, media_id=sent[0])
+    now += 10 if change == "late_old" else 0.3
+    if change != "incoming":
+        report("playing", 49, **({"media_id": "foreign"} if change == "other" else {}))
+    await hass.async_block_till_done()
+    if change in ("late_old", "other", "confirmed_old"):
+        assert not scheduled and player not in manager.active
+        return
+    report("playing", 2, media_id=sent[0])
+    await hass.async_block_till_done()
+    assert player in manager.active and manager.active[player].index == 1
+    assert len(scheduled) == 1
+    pauses = async_mock_service(hass, "media_player", "media_pause")
+    await scheduled.pop()(None)
+    assert len(pauses) == 1
+
+
+@pytest.mark.parametrize("change", ["stop", "foreign", "stop_no_queue", "pause_no_queue"])
+async def test_start_yields_to_new_command_during_prepare(
+    hass, player, station_run, hass_admin_user, change, monkeypatch
+):
+    manager, calls, report = station_run
+    report("playing", 22)
+    await hass.async_block_till_done()
+    if change.endswith("no_queue"):
+        manager._remove(player)
+    original = stream._download
+
+    async def blocked(url, path):
+        await original(url, path)
+        if change == "foreign":
+            report("playing", 12, media_id="radio")
+        else:
+            service = "media_pause" if change.startswith("pause") else "media_stop"
+            async_mock_service(hass, "media_player", service)
+            await hass.services.async_call(
+                "media_player", service, {"entity_id": player}, blocking=True
+            )
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(stream, "_download", blocked)
+    with pytest.raises(AccountError, match="queue_changed"):
+        await manager.request(
+            Context(user_id=hass_admin_user.id),
+            {"player": player, "action": "start", "track_ids": ["50", "51"]},
+        )
+    assert len(calls) == 1

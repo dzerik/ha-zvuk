@@ -45,6 +45,10 @@ class Queue:
     cancel_end: Callable[[], None] | None = None
     interrupted: bool = False
     stop_count: int = 0
+    resume_sample: float | None = None
+    sending: str | None = field(default=None, repr=False)
+    predecessor: str | None = field(default=None, repr=False)
+    sent_at: float = 0
     completion: Completion | None = None
     sleep_until: float | None = None
     cancel_sleep: Callable[[], None] | None = None
@@ -176,12 +180,34 @@ class Queues:
         for player in list(self.active):
             self._remove(player)
 
+    def _watch_start(self, player, scope):
+        """Cancel an in-flight start if the listener chooses another source or stops."""
+        initial = self.hass.states.get(player).attributes.get("media_content_id")
+        changed = False
+
+        @callback
+        def command(event):
+            nonlocal changed
+            if _targets_player(self.hass, event, player, _STOP_COMMANDS | {"play_media"}):
+                changed = True
+
+        def valid():
+            state = self.hass.states.get(player)
+            return bool(
+                state
+                and not changed
+                and state.attributes.get("media_content_id") in (initial, None, "")
+            )
+
+        scope.callback(self.hass.bus.async_listen(EVENT_CALL_SERVICE, command))
+        return valid
+
     async def request(self, context, msg, *, completed=None, grant=None):
         """Handle a user command, or advance once from the exact prior session."""
         player = msg["player"]
         if msg["action"] == "transfer":
             return await self._transfer(context, msg)
-        async with self._locks[hash(player) % len(self._locks)]:
+        async with self._locks[hash(player) % len(self._locks)], AsyncExitStack() as scope:
             destination = await target(self.hass, context, player)
             if destination.native or not context.user_id:
                 raise AccountError("invalid_player")
@@ -193,7 +219,7 @@ class Queues:
             action = msg["action"]
             if action == "resume":
                 return await self._resume_station(context, destination, msg)
-            manual = None
+            manual = start_valid = None
             if action == "status":
                 return (
                     q.snapshot()
@@ -206,6 +232,7 @@ class Queues:
                     }
                 )
             if action in ("start", "personal"):
+                start_valid = self._watch_start(player, scope)
                 state = await self.streams.accounts.status(user)
                 if not state["connected"]:
                     raise AccountError("not_connected")
@@ -263,9 +290,16 @@ class Queues:
                     if not self._still_finished(player, completed):
                         return None
                     index += 1
+            if q:
+                q.sending = ticket.url
             try:
                 if not await self._send(
-                    context, destination, ticket, completed=completed, manual=manual
+                    context,
+                    destination,
+                    ticket,
+                    completed=completed,
+                    manual=manual,
+                    start_valid=start_valid,
                 ):
                     self.streams.discard(ticket.key)
                     return None
@@ -274,7 +308,13 @@ class Queues:
             except BaseException:
                 self.streams.discard(ticket.key)
                 raise
+            finally:
+                if q:
+                    q.sending = None
             next_queue = Queue(ids, index, ticket, personal, transcode)
+            if q and destination.platform == "yandex_station":
+                next_queue.predecessor = q.ticket.url
+                next_queue.sent_at = monotonic()
             if mine and action not in ("start", "personal"):
                 next_queue.sleep_until = q.sleep_until
                 next_queue.cancel_sleep, q.cancel_sleep = q.cancel_sleep, None
@@ -298,6 +338,7 @@ class Queues:
                     return
                 queue.stop_count += 1
                 queue.interrupted = True
+                queue.resume_sample = None
                 queue.completion = None
                 queue.cancel_station_end()
 
@@ -569,7 +610,7 @@ class Queues:
         return [str(track["id"]) for track in result["tracks"]]
 
     async def _send(
-        self, context, destination: Target, ticket, *, completed=None, manual=None
+        self, context, destination: Target, ticket, *, completed=None, manual=None, start_valid=None
     ) -> bool:
         player = destination.entity_id
         if await target(self.hass, context, player) != destination:
@@ -578,6 +619,8 @@ class Queues:
             raise AccountError("account_changed")
         if completed is not None and not self._still_finished(player, completed):
             return False
+        if start_valid is not None and not start_valid():
+            raise AccountError("queue_changed")
         if manual is not None:
             # A pause that preceded the skip is fine. One issued during download
             # or a player that has switched to a different source wins.
@@ -651,7 +694,13 @@ class Queues:
                 return
             q.completion = None
         content = state.attributes.get("media_content_id")
-        if content and content != q.ticket.url:
+        if content == q.ticket.url:
+            q.predecessor = None
+        elif content:
+            # HA can publish the new URL before play_media returns, or the
+            # Station can echo the old URL before acknowledging the new stream.
+            if content == q.sending or (content == q.predecessor and monotonic() - q.sent_at <= 3):
+                return
             self._remove(player)
             return
         if q.ticket.destination.platform == "yandex_station":
@@ -685,8 +734,19 @@ class Queues:
 
     def _station_pause(self, player, q, state):
         """Advance on reset or a stable final pause, whichever comes first."""
-        if state.state == "playing" and q.started is None:
-            q.interrupted = False
+        if q.interrupted:
+            # One stale playing report after a stop must not re-arm continuation.
+            sample = state.attributes.get("media_position")
+            if (
+                state.state == "playing"
+                and state.attributes.get("media_content_id") == q.ticket.url
+                and type(sample) in (float, int)
+            ):
+                if q.resume_sample is not None and sample > q.resume_sample + 0.1:
+                    q.interrupted = False
+                q.resume_sample = sample
+            else:
+                q.resume_sample = None
         # The Station can also send the blank frame *before* the final
         # pause. Only bridge a short gap after a verified near-end report.
         gap = q.station_gap
