@@ -104,6 +104,13 @@ def _targets_player(hass, event, player, services):
     return player in targets.referenced or player in targets.indirectly_referenced
 
 
+def _near_end(position, duration, window):
+    """Allow the Station's whole final second, e.g. 281.501 of 281 seconds."""
+    return duration - window < position < duration + 1 and (
+        position <= duration + 0.5 or int(position) == int(duration)
+    )
+
+
 def _station_final(q, state):
     """Match the owned stream's last fractional second, not a generic pause."""
     attrs = state.attributes
@@ -116,7 +123,7 @@ def _station_final(q, state):
         and duration > 0
         and type(position) in (float, int)
         # Observed 386.713 -> 386.469 -> paused 386.469 of 387.
-        and duration - 1 < position <= duration + 0.5
+        and _near_end(position, duration, 1)
         and abs(duration - q.ticket.track["duration"]) <= 1
     )
 
@@ -818,7 +825,7 @@ class Queues:
             and duration > 2
             and abs(duration - q.ticket.track["duration"]) <= 1
             and 0 <= elapsed <= 2.5
-            and duration - 2 < position <= duration + 0.5
+            and _near_end(position, duration, 2)
             and position + elapsed >= duration - 0.6
         ):
             return

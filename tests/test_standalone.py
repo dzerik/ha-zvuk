@@ -1742,3 +1742,32 @@ async def test_station_ends_with_only_an_empty_pause(
         assert len(calls) == 2 and manager.active[player].index == 1
     else:
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("position", [281.501, 281.999, 282.0])
+@pytest.mark.parametrize("blank", [False, True])
+async def test_station_reports_same_whole_second_past_nominal_end(
+    hass, station_run, station_clock, player, monkeypatch, position, blank
+):
+    """Live: 281.501/281 playing, then only a blank paused report 1.701s later."""
+    manager, calls, report = station_run
+    manager.active[player].ticket.track["duration"] = 281
+    now = 100.0
+    monkeypatch.setattr("custom_components.zvuk.queue.monotonic", lambda: now)
+    report("playing", position, duration=281)
+    await hass.async_block_till_done()
+    assert len(calls) == 1 and not station_clock
+    now += 1.701
+    if blank:
+        report("paused", 0, media_id=None, duration=None)
+    else:
+        report("paused", position, duration=281)
+    await hass.async_block_till_done()
+    if position >= 282:
+        assert not station_clock
+        return
+    assert len(station_clock) == 1 and len(calls) == 1
+    now += 3.5 if blank else 0.4
+    station_clock.pop()(None)
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and manager.active[player].index == 1
