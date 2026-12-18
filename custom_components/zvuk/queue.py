@@ -41,6 +41,7 @@ class Queue:
     started: float | None = None
     position: float = 0.0
     station_end: float | None = None
+    station_gap: float | None = None
     cancel_end: Callable[[], None] | None = None
     interrupted: bool = False
     stop_count: int = 0
@@ -574,6 +575,10 @@ class Queues:
         """Advance on reset or a stable final pause, whichever comes first."""
         if state.state == "playing" and q.started is None:
             q.interrupted = False
+        # The Station can also send the blank frame *before* the final
+        # pause. Only bridge a short gap after a verified near-end report.
+        gap = q.station_gap
+        q.station_gap = None
         end = q.station_end
         if q.interrupted or not _station_final(q, state):
             q.cancel_station_end()
@@ -581,8 +586,14 @@ class Queues:
                 if not q.interrupted and monotonic() - end <= _STATION_RESET_SECONDS:
                     self._finish(player, q, state)
                 return True
+            if not q.interrupted and _station_reset(state):
+                if q.started is not None and abs(q.position - q.ticket.track["duration"]) <= 2:
+                    q.station_gap = monotonic()
+                else:
+                    q.station_gap = gap  # Repeated blank frames never extend it.
             return False
-        if end is not None or q.started is None:
+        recent_gap = gap is not None and monotonic() - gap <= 3
+        if end is not None or (q.started is None and not recent_gap):
             return False
         if q.index + 1 >= len(q.tracks) and not q.personal:
             return False

@@ -1246,3 +1246,44 @@ async def test_manual_station_skip_rechecks_after_download(
         with pytest.raises(AccountError, match="queue_changed"):
             await manager.request(ctx, msg)
         assert len(calls) == 1
+
+
+@pytest.mark.parametrize("case", ["held", "reset", "early", "late", "manual", "other"])
+async def test_station_blank_before_final_frame(
+    hass, player, station_run, station_clock, monkeypatch, case
+):
+    """Live report: playing 1650.096, blank pause, then paused 1649.943/1650."""
+    manager, calls, report = station_run
+    manager.active[player].ticket.track["duration"] = 1650
+    now = 100.0
+    monkeypatch.setattr("custom_components.zvuk.queue.monotonic", lambda: now)
+    report("playing", 800 if case == "early" else 1650.096, duration=1650)
+    await hass.async_block_till_done()
+    now += 0.962
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert not station_clock and len(calls) == 1
+    if case == "manual":
+        async_mock_service(hass, "media_player", "media_pause")
+        await hass.services.async_call(
+            "media_player", "media_pause", {"entity_id": player}, blocking=True
+        )
+    now += 4 if case == "late" else 0.995
+    report("paused", 0, media_id=None, duration=None)
+    if case == "other":
+        report("paused", 1649.943, media_id="other", duration=1650)
+    else:
+        report("paused", 1649.943, duration=1650)
+    await hass.async_block_till_done()
+    if case in ("held", "reset"):
+        assert len(station_clock) == 1
+        if case == "reset":
+            report("paused", 0, media_id=None, duration=None)
+        else:
+            now += 3
+            station_clock.pop()(None)
+        await hass.async_block_till_done()
+        assert len(calls) == 2 and manager.active[player].index == 1
+    else:
+        assert len(calls) == 1
+    assert not station_clock
