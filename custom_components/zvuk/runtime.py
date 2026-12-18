@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.util.ssl import get_default_context
+from zvuk_api import ZvukClient
 
 from .const import DOMAIN
 from .music_account import AccountError, MusicAccounts
 from .queue import Queues
 from .stream import Streams
-from .zvuk_client import ZvukClient
 
 
 class Runtime:
@@ -17,7 +18,7 @@ class Runtime:
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self.catalogue = ZvukClient()
+        self.catalogue = ZvukClient(ssl_context=get_default_context())
         self.accounts = MusicAccounts(hass, on_change=self._invalidate)
         self.streams = Streams(hass, self.accounts)
         self.queues = Queues(hass, self.streams)

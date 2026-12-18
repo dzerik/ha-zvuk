@@ -7,9 +7,8 @@ import asyncio
 import httpx
 import pytest
 import respx
-
-from custom_components.zvuk import zvuk_client as zvuk
-from custom_components.zvuk.zvuk_client import ZvukClient
+from zvuk_api import zvuk_client as zvuk
+from zvuk_api.zvuk_client import ZvukClient
 
 PROFILE = zvuk.PROFILE_URL
 REST = zvuk.SEARCH_URL

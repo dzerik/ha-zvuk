@@ -20,11 +20,11 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 from yarl import URL
+from zvuk_api.zvuk_personal import PersonalError
 
 from custom_components.zvuk import stream
 from custom_components.zvuk.access import target
 from custom_components.zvuk.music_account import AccountError
-from custom_components.zvuk.zvuk_personal import PersonalError
 
 from .test_zvuk_personal import data, session
 
@@ -1059,7 +1059,7 @@ async def test_station_delayed_reset_after_frozen(hass, station_run, monkeypatch
 
 @pytest.mark.parametrize("reason", ["unavailable", "network", "limit"])
 async def test_auto_advance_skips_only_explicitly_missing_tracks(hass, station_run, reason):
-    from custom_components.zvuk.zvuk_personal import TrackUnavailable
+    from zvuk_api.zvuk_personal import TrackUnavailable
 
     manager, calls, report = station_run
     queue = next(iter(manager.active.values()))

@@ -8,11 +8,11 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import Context, callback
 from homeassistant.helpers import selector
+from zvuk_api import PersonalAuthError
 
 from .access import current_user, target
 from .const import DOMAIN
 from .music_account import AccountError, get_accounts
-from .zvuk_personal import PersonalAuthError
 
 
 class ZvukConfigFlow(ConfigFlow, domain=DOMAIN):

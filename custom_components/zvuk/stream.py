@@ -20,10 +20,10 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import Context
 from homeassistant.helpers.network import get_url
 from yarl import URL
+from zvuk_api.zvuk_catalogue import USER_AGENT
 
 from .access import Target, target
 from .music_account import AccountError
-from .zvuk_catalogue import USER_AGENT
 
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_TICKETS = 8

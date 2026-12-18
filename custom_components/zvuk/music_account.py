@@ -12,12 +12,12 @@ from time import monotonic
 from uuid import uuid4
 
 from homeassistant.helpers.storage import Store
+from zvuk_api import PersonalAuthError, PersonalZvuk, TrackUnavailable
+from zvuk_api.lyrics import Lyrics, cached_lines, parse_lrc
 
 from . import zvuk_features as features
 from .const import DOMAIN
-from .lyrics import Lyrics, _parse_lrc, cached_lines
 from .music_library import _validate, library_page
-from .zvuk_personal import PersonalAuthError, PersonalZvuk, TrackUnavailable
 
 _KEY = f"{DOMAIN}.zvuk_accounts"
 
@@ -253,7 +253,7 @@ class MusicAccounts:
                     owner, {"action": "lyrics", "content_id": tid, "revision": status["revision"]}
                 )
             text = (data.get("lyrics") or "")[:65536]
-            timed = _parse_lrc(text) if data.get("type") == "subtitle" else None
+            timed = parse_lrc(text) if data.get("type") == "subtitle" else None
             lines = cached_lines(
                 Lyrics(text, text if timed else None, False, "Zvuk", timed), duration
             )

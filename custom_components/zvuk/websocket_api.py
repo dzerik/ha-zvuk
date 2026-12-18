@@ -8,13 +8,13 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
+from zvuk_api.spoken_catalogue import spoken_request
 
 from .access import target
 from .const import DOMAIN
 from .music_account import AccountError, get_accounts
 from .music_library import library_request
 from .runtime import runtime
-from .spoken_catalogue import spoken_request
 from .zvuk_export import export_status, export_track
 
 _ID = vol.All(str, vol.Match(r"^[1-9][0-9]{0,19}\Z"))

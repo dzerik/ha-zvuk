@@ -165,7 +165,7 @@ async def test_ws_no_token_injection(manager, client, monkeypatch):
 
 
 async def test_logout_and_profile_errors(manager, client, monkeypatch):
-    from custom_components.zvuk.zvuk_personal import PersonalAuthError, PersonalError
+    from zvuk_api.zvuk_personal import PersonalAuthError, PersonalError
 
     state = await manager.connect("one", "fake-personal-token", "")
     msg = {"action": "recommendations", "revision": state["revision"]}
