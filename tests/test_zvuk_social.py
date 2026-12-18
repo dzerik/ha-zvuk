@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
-from python_zvuk.zvuk_personal import PersonalAuthError, PersonalError
+from zvuk_client.zvuk_personal import PersonalAuthError, PersonalError
 
 from .test_zvuk_personal import PLAYLIST, TOKEN, USER, body, data, session
 

@@ -11,7 +11,7 @@ from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
-from python_zvuk import ZvukError
+from zvuk_client import ZvukError
 
 from . import websocket_api
 from .access import target

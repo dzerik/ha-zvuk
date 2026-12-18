@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
-from python_zvuk.zvuk_personal import PersonalAuthError, PersonalError, PersonalZvuk
+from zvuk_client.zvuk_personal import PersonalAuthError, PersonalError, PersonalZvuk
 
 TOKEN = "mock-personal-secret"
 USER = {"id": 42, "is_anonymous": False, "token": TOKEN}
@@ -519,7 +519,7 @@ async def test_public_cdn_artwork_hash_is_not_a_private_query():
 
 
 async def test_explicit_missing_stream_is_distinct_from_a_bad_response():
-    from python_zvuk.zvuk_personal import TrackUnavailable
+    from zvuk_client.zvuk_personal import TrackUnavailable
 
     async with session(
         data(mediaContents=[{"id": 8, "stream": None}]),

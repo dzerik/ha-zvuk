@@ -8,7 +8,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import Context, callback
 from homeassistant.helpers import selector
-from python_zvuk import DeviceLimitExceeded, PersonalAuthError
+from zvuk_client import DeviceLimitExceeded, PersonalAuthError
 
 from .access import current_user, target
 from .const import DOMAIN

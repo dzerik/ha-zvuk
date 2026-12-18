@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from python_zvuk.lyrics_fallback import LyricsFallback
+from zvuk_client.lyrics_fallback import LyricsFallback
 
 from custom_components.zvuk.music_account import MusicAccounts
 

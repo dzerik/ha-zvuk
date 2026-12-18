@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import qrcode
 from homeassistant.util.ssl import get_default_context
-from python_zvuk import DeviceLogin
+from zvuk_client import DeviceLogin
 
 from .music_account import AccountError
 

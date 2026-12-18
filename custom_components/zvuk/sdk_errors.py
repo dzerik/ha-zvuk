@@ -1,6 +1,6 @@
 """Translate public SDK conditions to allowlisted HA exception keys."""
 
-from python_zvuk import ZvukError
+from zvuk_client import ZvukError
 
 _ACTIONABLE = frozenset(
     {

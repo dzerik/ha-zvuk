@@ -262,7 +262,7 @@ async def test_preload_resolves_before_downloading_and_never_plays_a_removed_row
 async def test_failed_early_link_does_not_block_preparation_or_manual_next(
     hass, entry, playback, player
 ):
-    from python_zvuk.zvuk_personal import PersonalError
+    from zvuk_client.zvuk_personal import PersonalError
 
     command, calls = playback
     api = entry.runtime_data.accounts._factory(None)

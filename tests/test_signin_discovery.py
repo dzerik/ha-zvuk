@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.components import websocket_api
-from python_zvuk import DeviceLogin, LoginChallenge
+from zvuk_client import DeviceLogin, LoginChallenge
 
 from custom_components.zvuk.music_account import AccountError
 

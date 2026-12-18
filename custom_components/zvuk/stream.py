@@ -20,10 +20,10 @@ from aiohttp.resolver import ThreadedResolver
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import Context
 from homeassistant.helpers.network import get_url
-from python_zvuk import DeviceLimitExceeded, ZvukError
-from python_zvuk.audio import AudioInfo
-from python_zvuk.zvuk_catalogue import USER_AGENT
 from yarl import URL
+from zvuk_client import DeviceLimitExceeded, ZvukError
+from zvuk_client.audio import AudioInfo
+from zvuk_client.zvuk_catalogue import USER_AGENT
 
 from .access import Target, target
 from .music_account import AccountError

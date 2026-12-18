@@ -9,8 +9,8 @@ from homeassistant.components import websocket_api
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.translation import async_get_translations
-from python_zvuk import ZvukError
-from python_zvuk.spoken_catalogue import spoken_request
+from zvuk_client import ZvukError
+from zvuk_client.spoken_catalogue import spoken_request
 
 from .access import target
 from .const import DOMAIN

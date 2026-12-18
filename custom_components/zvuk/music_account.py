@@ -13,9 +13,9 @@ from uuid import uuid4
 
 from homeassistant.helpers.storage import Store
 from homeassistant.util.ssl import get_default_context
-from python_zvuk import PersonalAuthError, PersonalZvuk, TrackUnavailable
-from python_zvuk.lyrics import Lyrics, parse_lrc
-from python_zvuk.lyrics_fallback import LyricsFallback, karaoke_lines
+from zvuk_client import PersonalAuthError, PersonalZvuk, TrackUnavailable
+from zvuk_client.lyrics import Lyrics, parse_lrc
+from zvuk_client.lyrics_fallback import LyricsFallback, karaoke_lines
 
 from . import zvuk_features as features
 from .const import DOMAIN

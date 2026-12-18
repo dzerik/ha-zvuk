@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util.ssl import get_default_context
-from python_zvuk import ZvukClient
+from zvuk_client import ZvukClient
 
 from .const import DOMAIN
 from .music_account import AccountError, MusicAccounts

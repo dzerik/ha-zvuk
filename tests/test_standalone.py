@@ -19,8 +19,8 @@ from pytest_homeassistant_custom_component.common import (
     MockUser,
     async_mock_service,
 )
-from python_zvuk.zvuk_personal import PersonalError
 from yarl import URL
+from zvuk_client.zvuk_personal import PersonalError
 
 from custom_components.zvuk import stream
 from custom_components.zvuk.access import target
@@ -1060,7 +1060,7 @@ async def test_station_delayed_reset_after_frozen(hass, station_run, monkeypatch
 
 @pytest.mark.parametrize("reason", ["unavailable", "network", "limit"])
 async def test_auto_advance_skips_only_explicitly_missing_tracks(hass, station_run, reason):
-    from python_zvuk.zvuk_personal import TrackUnavailable
+    from zvuk_client.zvuk_personal import TrackUnavailable
 
     manager, calls, report = station_run
     queue = next(iter(manager.active.values()))
@@ -1778,7 +1778,7 @@ async def test_station_reports_same_whole_second_past_nominal_end(
 async def test_sdk_error_uses_ha_translation(
     hass, entry, hass_ws_client, monkeypatch, language, expected
 ):
-    from python_zvuk import OperationError
+    from zvuk_client import OperationError
 
     hass.config.language = language
     client = await hass_ws_client()
@@ -1795,7 +1795,7 @@ async def test_sdk_error_uses_ha_translation(
 
 
 async def test_device_limit_is_distinct_from_expired_auth(hass, entry, hass_ws_client, monkeypatch):
-    from python_zvuk import DeviceLimitExceeded
+    from zvuk_client import DeviceLimitExceeded
 
     client = await hass_ws_client()
     monkeypatch.setattr(
