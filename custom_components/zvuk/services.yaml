@@ -50,6 +50,7 @@ play:
     source:
       selector:
         select:
+          translation_key: play_source
           options:
             - track
             - tracks
@@ -99,6 +100,7 @@ play:
     content_filter:
       selector:
         select:
+          translation_key: play_filter
           options:
             - default
             - clean

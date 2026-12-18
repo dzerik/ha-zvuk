@@ -262,7 +262,9 @@ async def _dispatch(hass, connection, msg):
     service = runtime(hass)
     client = service.catalogue
     if command == "automation_catalogue":
-        return await automation_catalogue(service, user)
+        result = await automation_catalogue(service, user)
+        result["sboom_personal"] = callable(hass.data.get("sboom_ha.play_personal"))
+        return result
     if command == "discover":
         section = msg["section"]
         if section == "radio":

@@ -154,7 +154,9 @@ class ProfileOptions(OptionsFlow):
                     destination = None
                     if player := user_input.get("player"):
                         destination = await target(self.hass, Context(user_id=user.id), player)
-                        if destination.native:
+                        if destination.native and not callable(
+                            self.hass.data.get("sboom_ha.play_personal")
+                        ):
                             raise AccountError("invalid_player")
                     await accounts.authorize(user.id, self._revision, destination)
             except DeviceLimitExceeded:

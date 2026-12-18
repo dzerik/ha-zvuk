@@ -189,6 +189,101 @@ async def test_native_search_rechecks_player_before_sending(hass, entry, monkeyp
     assert dict(calls[0].data) == {"kind": "artist", "id": "23", "device_id": "speaker"}
 
 
+async def test_native_favorites_dynamic_paged_and_finite(
+    hass, entry, signed, hass_admin_user, monkeypatch
+):
+    from custom_components.zvuk import play
+    from custom_components.zvuk.access import Target
+    from custom_components.zvuk.music_account import AccountError
+
+    player = "media_player.boom"
+    dest = Target(player, "record", "sboom_ha", "speaker")
+    monkeypatch.setattr(play, "target", AsyncMock(return_value=dest))
+    rt = entry.runtime_data
+    private = rt.accounts._clients[hass_admin_user.id][0]
+    await rt.accounts.authorize(hass_admin_user.id, signed["revision"], dest)
+    sources = []
+
+    async def favorites(entity, user, flow, verify):
+        assert entity == player and user.id == hass_admin_user.id
+        await verify()
+        sources.append(flow)
+
+    hass.data["sboom_ha.play_personal"] = favorites
+    monkeypatch.setattr(rt.catalogue, "get_tracks", AsyncMock(return_value=[]))
+    ids = [str(n) for n in range(1, 53)]
+    private.collection.return_value = {**standalone._LIB, "tracks": ids}
+    await run(hass, player, source="favorites", limit=42)
+    first, last = await sources[0](), await sources[0]()
+    assert first["source"] == "favorites" and not first["last"]
+    assert last["last"] and [t["id"] for t in first["tracks"] + last["tracks"]] == ids[:42]
+    private.collection.return_value = {**standalone._LIB, "tracks": ["42"]}
+    await run(hass, player, source="favorites")
+    assert [t["id"] for t in (await sources[1]())["tracks"]] == ["42"]
+    private.collection.return_value = {**standalone._LIB, "tracks": []}
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, source="favorites")
+    assert len(sources) == 2
+    status = await rt.accounts.status(hass_admin_user.id)
+    await rt.accounts.authorize(hass_admin_user.id, status["revision"], None)
+    with pytest.raises(AccountError):
+        await sources[1]()
+
+
+async def test_personal_sboom_grant_and_genres(hass, entry, signed, hass_admin_user, monkeypatch):
+    from types import SimpleNamespace
+
+    from homeassistant.components import websocket_api
+    from homeassistant.data_entry_flow import FlowResultType
+
+    from custom_components.zvuk import config_flow, play
+    from custom_components.zvuk.access import Target
+    from custom_components.zvuk.music_account import AccountError
+
+    player = "media_player.boom"
+    target = Target(player, "record", "sboom_ha", "speaker")
+    for module in (play, config_flow):
+        monkeypatch.setattr(module, "target", AsyncMock(return_value=target))
+    rt = entry.runtime_data
+    private = rt.accounts._clients[hass_admin_user.id][0]
+    private.flow.return_value = {"tracks": [{"id": "42"}]}
+    calls = async_mock_service(hass, "media_player", "play_media")
+    recent = []
+
+    async def personal(entity, user, flow, verify):
+        assert entity == player and user.id == hass_admin_user.id
+        assert await flow() == {"tracks": [{"id": "42"}]}
+        await verify()
+        recent.append(verify)
+
+    selection = {"source": "personal", "options": {"genres": ["rock", "metal"]}}
+    hass.data["sboom_ha.play_personal"] = personal
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, **selection)
+    assert not recent
+    with websocket_api.current_connection.set(SimpleNamespace(user=hass_admin_user)):
+        options = hass.config_entries.options
+        menu = await options.async_init(entry.entry_id)
+        form = await options.async_configure(menu["flow_id"], {"next_step_id": "automation"})
+        result = await options.async_configure(form["flow_id"], {"player": player})
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+    for extra in ({"limit": 1}, {"transcode": True}, {"content_filter": "kids"}, {"shuffle": True}):
+        with pytest.raises(ServiceValidationError):
+            await run(hass, player, **selection, **extra)
+    await run(hass, player, **selection)
+    private.flow.assert_awaited_once_with(options=selection["options"])
+    assert len(recent) == 1 and not calls
+    status = await rt.accounts.status(hass_admin_user.id)
+    await rt.accounts.authorize(hass_admin_user.id, status["revision"], None)
+    with pytest.raises(AccountError):
+        await recent[0]()
+    await run(hass, player, Context(user_id=hass_admin_user.id), **selection)
+    assert len(recent) == 2 and not calls
+    del hass.data["sboom_ha.play_personal"]
+    with pytest.raises(ServiceValidationError):
+        await run(hass, player, Context(user_id=hass_admin_user.id), **selection)
+
+
 async def test_native_target(hass, entry, monkeypatch):
     from custom_components.zvuk import play
     from custom_components.zvuk.access import Target

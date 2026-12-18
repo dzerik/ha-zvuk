@@ -10,6 +10,43 @@
       "already_configured": "Zvuk is already configured."
     }
   },
+  "selector": {
+    "play_source": {
+      "options": {
+        "favorites": "Favorites",
+        "history": "History",
+        "personal": "My Flow",
+        "kids": "Kids wave",
+        "recommendations": "For you",
+        "personal_playlist": "My playlists",
+        "search": "Search at launch",
+        "track": "Track",
+        "tracks": "Track list",
+        "playlist": "Playlist",
+        "artist": "Artist",
+        "release": "Album",
+        "related": "Related tracks",
+        "radio_track": "Track radio",
+        "radio_artist": "Artist radio",
+        "radio_release": "Album radio",
+        "radio_playlist": "Playlist radio",
+        "wave": "Mood mix",
+        "named_wave": "Zvuk wave",
+        "station": "Radio station",
+        "book": "Audiobook",
+        "chapter": "Chapter",
+        "podcast": "Podcast",
+        "episode": "Episode"
+      }
+    },
+    "play_filter": {
+      "options": {
+        "default": "Account settings",
+        "clean": "Non-explicit",
+        "kids": "For children"
+      }
+    }
+  },
   "services": {
     "play_track": {
       "name": "Play track",
@@ -130,7 +167,7 @@
       "message": "The SBoom playback action is unavailable. Check your SBoom integration."
     },
     "invalid_player": {
-      "message": "Select an available player. Queues and transcoding require an external player."
+      "message": "Select an available player. Check that this player supports the selected source and settings."
     },
     "unauthorized": {
       "message": "Sign in to Home Assistant with your own account."
@@ -288,7 +325,7 @@
       },
       "automation": {
         "title": "Authorize automation playback",
-        "description": "Any HA automation without a user can use your profile to play music on this external player only. Leave empty to revoke access.",
+        "description": "Any HA automation without a user can use your profile to play music on this player only. On SBoom this enables Favorites and My Flow. Leave empty to revoke access.",
         "data": {
           "player": "External player"
         }
@@ -304,7 +341,7 @@
       "not_connected": "Connect your Zvuk account. For unattended playback, authorize a player in options.",
       "account_changed": "The account changed. Reopen options.",
       "entry_in_use": "This player already has a grant.",
-      "invalid_player": "Select an available player. Queues and transcoding require an external player.",
+      "invalid_player": "Select an available player. Check that this player supports the selected source and settings.",
       "cannot_connect": "Cannot complete this action. Check the connection.",
       "login_pending": "Waiting for approval in Zvuk. Try again in a few seconds."
     },

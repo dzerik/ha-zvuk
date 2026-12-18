@@ -225,13 +225,59 @@ async def _speech(service, owner, data):
     return {**message, "track_ids": [_positive(cid)]}
 
 
+async def _native_profile(service, data, owner, revision, verify):
+    """Feed SBoom IDs in small pages. Only personal radio can request new recommendations."""
+    hass = service.hass
+    start = hass.data.get("sboom_ha.play_personal")
+    if not callable(start):
+        raise AccountError("sboom_missing")
+    user = await hass.auth.async_get_user(owner)
+    options = data.get("options", {})
+    ids = None
+    if data["source"] == "favorites":
+        ids = await resolve_tracks(service, owner, revision, data)
+
+    async def flow():
+        await verify()
+        if ids is None:
+            request = {"action": "flow", "revision": revision}
+            if options:
+                request["options"] = options
+            page = await service.accounts.request(owner, request)
+        else:
+            batch = ids[:40]
+            cards = await service.catalogue.get_tracks(batch) if batch else []
+            by_id = {str(card["id"]): card for card in cards}
+            rows = [by_id.get(tid, {"id": tid}) for tid in batch]
+            del ids[: len(batch)]
+            page = {"tracks": rows, "source": "favorites", "last": not ids}
+        await verify()
+        return page
+
+    await verify()
+    try:
+        await start(data["player"], user, flow, verify)
+    except (ValueError, PermissionError):
+        raise AccountError("invalid_player") from None
+
+
 async def play(call):
     """Resolve the current account afresh, then pin it through queue dispatch."""
     hass, context, data = call.hass, call.context, call.data
     player = data["player"]
     destination = await target(hass, context, player)
     if destination.native:
-        return await _native(hass, context, destination, data)
+        if data.get("source") not in {"personal", "favorites"}:
+            return await _native(hass, context, destination, data)
+        if data.get("transcode") or (
+            data["source"] == "personal"
+            and (
+                "limit" in data
+                or data.get("shuffle")
+                or data.get("content_filter", "default") != "default"
+            )
+        ):
+            raise AccountError("invalid_player")
     service = runtime(hass)
     delegated = context.user_id is None
     if delegated:
@@ -253,6 +299,11 @@ async def play(call):
             raise AccountError("account_changed")
         if (await service.accounts.status(owner))["revision"] != revision:
             raise AccountError("account_changed")
+
+    if destination.native:
+        async with asyncio.timeout(90):
+            await _native_profile(service, data, owner, revision, verify)
+        return
 
     kind = data.get("source", "mix")
     if kind == "station":
