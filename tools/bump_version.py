@@ -8,16 +8,24 @@ from pathlib import Path
 
 
 def bump(level: str) -> None:
-    """Increment one SemVer component and reset lower components."""
+    """Increment a version, start or advance a patch beta, or finalize it."""
     root = Path(__file__).resolve().parents[1]
     manifest = root / "custom_components/zvuk/manifest.json"
     readme = root / "README.md"
     current = json.loads(manifest.read_text())["version"]
-    index = ("major", "minor", "patch").index(level)
-    numbers = [int(value) for value in current.split(".")]
-    numbers[index] += 1
-    numbers[index + 1 :] = [0] * (2 - index)
-    version = ".".join(map(str, numbers))
+    stable, _, pre = current.partition("b")
+    numbers = [int(value) for value in stable.split(".")]
+    if level == "beta":
+        if not pre:
+            numbers[2] += 1
+        version = ".".join(map(str, numbers)) + f"b{int(pre or 0) + 1}"
+    elif level == "release" and pre:
+        version = stable
+    else:
+        index = ("major", "minor", "patch").index(level)
+        numbers[index] += 1
+        numbers[index + 1 :] = [0] * (2 - index)
+        version = ".".join(map(str, numbers))
     for path in (manifest, readme):
         if path.read_text().count(current) != 1:
             raise ValueError(f"Проверьте версию в {path}")

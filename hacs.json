@@ -1,3 +1,6 @@
 {
-  "name": "Zvuk"
+  "name": "Zvuk",
+  "render_readme": true,
+  "zip_release": true,
+  "filename": "zvuk.zip"
 }
