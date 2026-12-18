@@ -589,7 +589,7 @@ async def test_current_track_belongs_to_this_output_and_profile(
 
     report("playing", 5)
     ticket = manager.active[player].ticket
-    expected = {"track_id": "42", "revision": ticket.revision, "index": 0}
+    expected = {"track_id": "42", "revision": ticket.revision, "index": 0, "can_next": True}
     assert await current() == expected
     owner = ticket.owner
     ticket.owner = "other"
@@ -1503,3 +1503,198 @@ async def test_start_yields_to_new_command_during_prepare(
             {"player": player, "action": "start", "track_ids": ["50", "51"]},
         )
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "event", ["finish", "next", "edit", "stop", "detach", "change", "seek", "unavailable"]
+)
+async def test_prefetch_one_next_track(hass, station_run, player, hass_admin_user, event):
+    manager, calls, report = station_run
+    queue = manager.active[player]
+    ctx = Context(user_id=hass_admin_user.id)
+    client = manager.streams.accounts._clients[queue.ticket.owner][0]
+    client.stream.reset_mock()
+    report("playing", 112)
+    await hass.async_block_till_done()
+    assert not client.stream.await_count
+    report("playing", 134)
+    report("playing", 135)
+    await hass.async_block_till_done()
+    assert client.stream.await_count == 1
+    assert len(calls) == 1 and queue.index == 0
+    ready = next(t for t in manager.streams.tickets.values() if t is not queue.ticket)
+    assert ready.track["id"] == "43"
+    if event == "finish":
+        report("playing", 153.8)
+        report("paused", 153.98)
+        report("paused", 0, media_id=None, duration=None)
+    elif event == "next":
+        await manager.request(ctx, {"player": player, "action": "next", "revision": queue.revision})
+    elif event == "edit":
+        await manager.request(
+            ctx, {"player": player, "action": "remove", "index": 1, "revision": queue.revision}
+        )
+    elif event == "stop":
+        async_mock_service(hass, "media_player", "media_stop")
+        await hass.services.async_call(
+            "media_player", "media_stop", {"entity_id": player}, blocking=True
+        )
+    elif event == "detach":
+        manager.detach(hass_admin_user.id)
+    elif event == "seek":
+        report("playing", 3)
+    elif event == "unavailable":
+        report("unavailable", 0)
+    else:
+        report("playing", 1, media_id="radio")
+    await hass.async_block_till_done()
+    if event in ("next", "finish"):
+        assert len(calls) == 2 and manager.active[player].ticket is ready
+        assert client.stream.await_count == 1 and manager.active[player].index == 1
+    else:
+        assert len(calls) == 1 and ready.key not in manager.streams.tickets
+
+
+@pytest.mark.parametrize("position, max_delay", [(154.0, 0.5), (153.469, 1.6)])
+async def test_short_final_confirmation(hass, station_run, monkeypatch, position, max_delay):
+    _, calls, report = station_run
+    delays = []
+
+    def schedule(hass, delay, job):
+        delays.append(delay)
+        return lambda: None
+
+    monkeypatch.setattr("custom_components.zvuk.queue.async_call_later", schedule)
+    report("playing", 153.7)
+    report("paused", position)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+    assert len(delays) == 1 and 0 < delays[0] <= max_delay
+
+
+@pytest.mark.parametrize("when", ["before", "after", "foreign"])
+async def test_sleep_at_boundary_wins_over_preloaded_track(
+    hass, player, station_run, hass_admin_user, monkeypatch, when
+):
+    manager, calls, report = station_run
+    timers = {}
+
+    def schedule(hass, delay, job):
+        timers[delay] = job
+        return lambda: timers.pop(delay, None)
+
+    monkeypatch.setattr("custom_components.zvuk.queue.async_call_later", schedule)
+    pauses = async_mock_service(hass, "media_player", "media_pause")
+    report("playing", 140)
+    await hass.async_block_till_done()
+    state = hass.states.get(player)
+    hass.states.async_set(player, "playing", {**state.attributes, "supported_features": 516031})
+    await manager.sleep(Context(user_id=hass_admin_user.id), player, 15)
+    report("playing", 153.68)
+    report("paused", 153.68)
+    await hass.async_block_till_done()
+    confirm = timers[1.5]
+    if when == "before":
+        await timers[900](None)
+        confirm(None)
+        await hass.async_block_till_done()
+        assert len(calls) == 1 and not pauses
+        assert not manager.active[player].prefetch
+    else:
+        confirm(None)
+        await hass.async_block_till_done()
+        assert len(calls) == 2
+        job = hass.async_create_task(timers[900](None))
+        await asyncio.sleep(0)
+        report(
+            "playing",
+            1,
+            media_id="radio" if when == "foreign" else calls[1].data["media_content_id"],
+        )
+        await job
+        await hass.async_block_till_done()
+        assert len(pauses) == (0 if when == "foreign" else 1)
+
+
+@pytest.mark.parametrize("action", ["start", "next"])
+async def test_waiting_playback_yields_to_stop(hass, player, station_run, hass_admin_user, action):
+    manager, calls, report = station_run
+    report("playing", 34)
+    await hass.async_block_till_done()
+    async_mock_service(hass, "media_player", "media_stop")
+    msg = {"player": player, "action": action}
+    if action == "start":
+        msg["track_ids"] = ["50", "51"]
+    else:
+        msg["revision"] = manager.active[player].revision
+    async with manager._locks[hash(player) % len(manager._locks)]:
+        pending = hass.async_create_task(manager.request(Context(user_id=hass_admin_user.id), msg))
+        await asyncio.sleep(0)
+        await hass.services.async_call(
+            "media_player", "media_stop", {"entity_id": player}, blocking=True
+        )
+        await asyncio.sleep(0)
+    with pytest.raises(AccountError, match="queue_changed"):
+        await pending
+    assert len(calls) == 1
+
+
+async def test_station_final_duplicate_during_prefetch(hass, station_run, player, monkeypatch):
+    manager, calls, report = station_run
+    original = stream._download
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def blocked(url, path):
+        waiting.set()
+        await release.wait()
+        await original(url, path)
+
+    monkeypatch.setattr(stream, "_download", blocked)
+    report("playing", 135)
+    await asyncio.wait_for(waiting.wait(), timeout=2)
+    report("playing", 153.68)
+    report("paused", 153.68)
+    report("paused", 0, media_id=None, duration=None)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    report("paused", 153.68)
+    await asyncio.sleep(0)
+    release.set()
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and manager.active[player].index == 1
+
+
+@pytest.mark.parametrize("reason", ["expired", "delivery", "network"])
+async def test_prefetch_falls_back_to_fresh_track(
+    hass, station_run, player, hass_ws_client, reason
+):
+    manager, calls, report = station_run
+    queue = manager.active[player]
+    client = manager.streams.accounts._clients[queue.ticket.owner][0]
+    client.stream.reset_mock()
+    resolve = client.stream.side_effect
+    if reason == "network":
+        client.stream.side_effect = PersonalError("temporary error")
+    report("playing", 140)
+    await hass.async_block_till_done()
+    client.stream.side_effect = resolve
+    cached = queue.prefetch.ticket
+    if reason == "expired":
+        cached.expires = 0
+    elif reason == "delivery":
+        ws = await hass_ws_client()
+        await ws.send_json_auto_id({"type": "zvuk/delivery", "player": player, "mode": "direct"})
+        assert (await ws.receive_json())["result"]["mode"] == "direct"
+    else:
+        assert cached is None
+    assert len(calls) == 1
+    report("playing", 153.7)
+    report("paused", 154)
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 2 and manager.active[player].index == 1
+    assert client.stream.await_count == 2
+    assert ("&filename=" in calls[1].data["media_content_id"]) == (reason == "delivery")
+    if cached:
+        assert cached.key not in manager.streams.tickets

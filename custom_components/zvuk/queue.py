@@ -19,11 +19,12 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 
 from .access import Target, target
 from .music_account import AccountError
+from .prefetch import Prefetch
 from .stream import Ticket
 from .transfer import Transfer, _position
 
 # A Station can hold the final frame for 47s. Do not wait for metadata cleanup.
-_STATION_HOLD_SECONDS = 3
+_STATION_HOLD_SECONDS = 1.5
 _STATION_RESET_SECONDS = 20  # Reject stale callbacks if the event loop was suspended.
 
 
@@ -49,9 +50,15 @@ class Queue:
     sending: str | None = field(default=None, repr=False)
     predecessor: str | None = field(default=None, repr=False)
     sent_at: float = 0
+    prefetch: Prefetch | None = field(default=None, repr=False)
     completion: Completion | None = None
     sleep_until: float | None = None
     cancel_sleep: Callable[[], None] | None = None
+
+    def cancel_prefetch(self):
+        if self.prefetch:
+            self.prefetch.close()
+            self.prefetch = None
 
     def cancel_station_end(self):
         """Invalidate the pending final frame even if its callback is already queued."""
@@ -119,14 +126,13 @@ class Completion:
 
     queue: Queue
     state: str
-    held: bool = False
 
     def matches(self, state):
         """Check the latest player report, including changes while preparing audio."""
         if state is None or state.state != self.state:
             return False
         if self.state == "paused":
-            return _station_reset(state) or (self.held and _station_final(self.queue, state))
+            return _station_reset(state) or _station_final(self.queue, state)
         content = state.attributes.get("media_content_id")
         return not content or content == self.queue.ticket.url
 
@@ -163,6 +169,7 @@ class Queues:
     def _remove(self, player, *, revoke=True):
         if q := self.active.pop(player, None):
             q.unsubscribe()
+            q.cancel_prefetch()
             q.cancel_station_end()
             if q.cancel_sleep:
                 q.cancel_sleep()
@@ -182,7 +189,8 @@ class Queues:
 
     def _watch_start(self, player, scope):
         """Cancel an in-flight start if the listener chooses another source or stops."""
-        initial = self.hass.states.get(player).attributes.get("media_content_id")
+        current = self.hass.states.get(player)
+        initial = current.attributes.get("media_content_id") if current else None
         changed = False
 
         @callback
@@ -207,10 +215,25 @@ class Queues:
         player = msg["player"]
         if msg["action"] == "transfer":
             return await self._transfer(context, msg)
-        async with self._locks[hash(player) % len(self._locks)], AsyncExitStack() as scope:
+        async with AsyncExitStack() as scope:
+            # Even a command queued behind an in-flight download must yield
+            # to a later stop. Subscribe before waiting for the player lock.
+            start_valid = None
+            if completed is None and msg["action"] in (
+                "start",
+                "personal",
+                "next",
+                "previous",
+                "select",
+                "resume",
+            ):
+                start_valid = self._watch_start(player, scope)
+            await scope.enter_async_context(self._locks[hash(player) % len(self._locks)])
             destination = await target(self.hass, context, player)
             if destination.native or not context.user_id:
                 raise AccountError("invalid_player")
+            if start_valid is not None and not start_valid():
+                raise AccountError("queue_changed")
             user = context.user_id
             q = self.active.get(player)
             if completed is not None and not self._still_finished(player, completed):
@@ -219,7 +242,7 @@ class Queues:
             action = msg["action"]
             if action == "resume":
                 return await self._resume_station(context, destination, msg)
-            manual = start_valid = None
+            manual = None
             if action == "status":
                 return (
                     q.snapshot()
@@ -232,7 +255,6 @@ class Queues:
                     }
                 )
             if action in ("start", "personal"):
-                start_valid = self._watch_start(player, scope)
                 state = await self.streams.accounts.status(user)
                 if not state["connected"]:
                     raise AccountError("not_connected")
@@ -275,6 +297,11 @@ class Queues:
             last = min(index + 3, len(ids) - 1) if completed else index
             while True:
                 try:
+                    ticket = None
+                    if action == "next" and q.prefetch:
+                        ticket = await q.prefetch.take(q, ids[index])
+                    if ticket is not None:
+                        break
                     ticket = await self.streams.prepare(
                         user,
                         revision,
@@ -341,6 +368,7 @@ class Queues:
                 queue.resume_sample = None
                 queue.completion = None
                 queue.cancel_station_end()
+                queue.cancel_prefetch()
 
             stop_commands = self.hass.bus.async_listen(EVENT_CALL_SERVICE, command)
 
@@ -380,9 +408,11 @@ class Queues:
                 if (kind := ticket.track.get("kind")) in ("chapter", "episode"):
                     return {"kind": kind, "content_id": ticket.track["id"]}
                 result = {"track_id": str(ticket.track["id"]), "revision": ticket.revision}
+                result["can_next"] = False
                 queue = self.active.get(player)
                 if queue and queue.ticket is ticket:
                     result["index"] = queue.index
+                    result["can_next"] = queue.personal or queue.index + 1 < len(queue.tracks)
                 return result
         return {}
 
@@ -413,9 +443,31 @@ class Queues:
                         if not active or active.cancel_sleep is not cancel:
                             return
                         active.cancel_sleep = active.sleep_until = None
+                        active.interrupted = True
+                        active.resume_sample = active.completion = None
+                        active.cancel_station_end()
+                        active.cancel_prefetch()
+                        state = self.hass.states.get(player)
+                        if (
+                            state
+                            and state.state == "paused"
+                            and state.attributes.get("media_content_id") == active.ticket.url
+                        ):
+                            return
                         try:
-                            if await self.current(context, player) and self._playing(
-                                player, active.ticket
+                            # The next play_media may have returned without its
+                            # first state. Never pause the preceding or foreign URL.
+                            await self._wait_state(
+                                player,
+                                lambda: (
+                                    self.active.get(player) is not active
+                                    or self._playing(player, active.ticket)
+                                ),
+                            )
+                            if (
+                                self.active.get(player) is active
+                                and await self.current(context, player)
+                                and self._playing(player, active.ticket)
                             ):
                                 await self.hass.services.async_call(
                                     "media_player",
@@ -424,7 +476,7 @@ class Queues:
                                     blocking=True,
                                     context=context,
                                 )
-                        except HomeAssistantError:
+                        except (HomeAssistantError, TimeoutError):
                             # The player or permission can disappear while the timer runs.
                             return
 
@@ -667,6 +719,7 @@ class Queues:
                 ids.insert(dest, ids.pop(index))
             else:
                 ids.pop(index)
+        q.cancel_prefetch()
         q.revision = uuid4().hex
         return q.snapshot()
 
@@ -678,9 +731,9 @@ class Queues:
             and completed.matches(self.hass.states.get(player))
         )
 
-    def _finish(self, player, q, state, *, held=False):
+    def _finish(self, player, q, state):
         if q.index + 1 < len(q.tracks) or q.personal:
-            q.completion = Completion(q, state.state, held)
+            q.completion = Completion(q, state.state)
             self.hass.async_create_task(self._advance(player, q.completion))
 
     def _observe(self, player, q, state):
@@ -717,6 +770,18 @@ class Queues:
                 if isinstance(updated, datetime) and updated.tzinfo:
                     q.position += max(0, (datetime.now(UTC) - updated).total_seconds())
                 q.started = monotonic()
+                remaining = q.ticket.track["duration"] - q.position
+                if remaining > 30:
+                    q.cancel_prefetch()
+                elif (
+                    not q.interrupted
+                    and not q.prefetch
+                    and 2 <= remaining <= 25
+                    and q.index + 1 < len(q.tracks)
+                    and q.ticket.track.get("kind", "track") == "track"
+                    and self.streams.can_prefetch()
+                ):
+                    q.prefetch = Prefetch(self.hass, self.streams, q)
             elif q.started is None:
                 q.started = monotonic()
         elif state.state in ("paused", "buffering") and q.started is not None:
@@ -782,10 +847,15 @@ class Queues:
                 and monotonic() - started <= _STATION_RESET_SECONDS
                 and _station_final(q, current)
             ):
-                self._finish(player, q, current, held=True)
+                self._finish(player, q, current)
 
         started = q.station_end = monotonic()
-        cancel = q.cancel_end = async_call_later(self.hass, _STATION_HOLD_SECONDS, confirm)
+        # A reported whole-second match permits faster confirmation. Never
+        # skip on an extrapolated playing position alone.
+        attrs = state.attributes
+        exact = int(attrs["media_position"]) == int(attrs["media_duration"])
+        delay = 0.4 if exact else _STATION_HOLD_SECONDS
+        cancel = q.cancel_end = async_call_later(self.hass, delay, confirm)
         return False
 
     async def _advance(self, player, completed):

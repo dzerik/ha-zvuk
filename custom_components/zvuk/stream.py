@@ -215,6 +215,10 @@ class Streams:
         self._loading = 0
         self.on_discard = None
 
+    def can_prefetch(self):
+        """Leave capacity for explicit playback and transfer requests."""
+        return not self._closed and not self._loading and len(self.tickets) < _MAX_TICKETS - 2
+
     async def prepare(
         self, owner, revision, destination, track_id, *, transcode=False, kind="track"
     ):
