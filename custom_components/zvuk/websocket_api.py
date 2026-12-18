@@ -131,6 +131,7 @@ _TYPES = {
                 "clear",
                 "next",
                 "previous",
+                "resume",
                 "select",
                 "transfer",
             )
@@ -296,6 +297,7 @@ async def handle(hass, connection, msg):
             "invalid_player": "Выберите доступный внешний плеер.",
             "expired": "Снова войдите в Zvuk.",
             "short_stream": "Zvuk предоставил только фрагмент трека. Проверьте подписку.",
+            "resume_unconfirmed": "Станция не подтвердила позицию после паузы.",
             "transfer_busy": "Выберите свободный плеер или стереопару целиком.",
             "transfer_unsupported": "Эти плееры не поддерживают передачу с текущей позиции.",
             "transfer_unconfirmed": "Новый плеер не подтвердил трек или позицию. Исходный не останавливали.",

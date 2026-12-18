@@ -20,7 +20,7 @@ from homeassistant.helpers.event import async_call_later, async_track_state_chan
 from .access import Target, target
 from .music_account import AccountError
 from .stream import Ticket
-from .transfer import Transfer
+from .transfer import Transfer, _position
 
 # A Station can hold the final frame for 47s. Do not wait for metadata cleanup.
 _STATION_HOLD_SECONDS = 3
@@ -75,6 +75,21 @@ def _station_reset(state):
         and attrs.get("media_duration") in (None, 0)
         and attrs.get("media_position") == 0
     )
+
+
+_STOP_COMMANDS = {"media_pause", "media_play_pause", "media_stop", "turn_off"}
+
+
+def _targets_player(hass, event, player, services):
+    """Match Home Assistant service targets, including device, area and group calls."""
+    data = event.data
+    if data.get("domain") != "media_player" or data.get("service") not in services:
+        return False
+    selection = target_helpers.TargetSelection(data.get("service_data", {}))
+    if "all" in selection.entity_ids:
+        return True
+    targets = target_helpers.async_extract_referenced_entity_ids(hass, selection)
+    return player in targets.referenced or player in targets.indirectly_referenced
 
 
 def _station_final(q, state):
@@ -176,6 +191,8 @@ class Queues:
                 return None
             mine = q and q.ticket.owner == user and q.ticket.destination == destination
             action = msg["action"]
+            if action == "resume":
+                return await self._resume_station(context, destination, msg)
             manual = None
             if action == "status":
                 return (
@@ -277,24 +294,8 @@ class Queues:
 
             @callback
             def command(event):
-                data = event.data
-                if data.get("domain") != "media_player" or data.get("service") not in (
-                    "media_pause",
-                    "media_play_pause",
-                    "media_stop",
-                    "turn_off",
-                ):
+                if not _targets_player(self.hass, event, player, _STOP_COMMANDS):
                     return
-                selection = target_helpers.TargetSelection(data.get("service_data", {}))
-                if "all" not in selection.entity_ids:
-                    targets = target_helpers.async_extract_referenced_entity_ids(
-                        self.hass, selection
-                    )
-                    if (
-                        player not in targets.referenced
-                        and player not in targets.indirectly_referenced
-                    ):
-                        return
                 queue.stop_count += 1
                 queue.interrupted = True
                 queue.completion = None
@@ -414,6 +415,117 @@ class Queues:
                     await event.wait()
             if not condition():
                 raise TimeoutError
+        finally:
+            unsubscribe()
+
+    async def _resume_station(self, context, destination, msg):
+        """A Station replays local URLs from zero on media_play. Reconcile only our stream."""
+        player = destination.entity_id
+        if destination.platform != "yandex_station":
+            raise AccountError("invalid_player")
+        queue = self.active.get(player)
+        if queue:
+            if msg.get("revision") != queue.revision:
+                raise AccountError("queue_changed")
+            ticket = queue.ticket
+        else:
+            url = self.hass.states.get(player).attributes.get("media_content_id")
+            ticket = next(
+                (
+                    t
+                    for t in self.streams.tickets.values()
+                    if t.url == url and str(t.track["id"]) == msg.get("track_id")
+                ),
+                None,
+            )
+        if not ticket or ticket.owner != context.user_id or ticket.destination != destination:
+            raise AccountError("queue_changed")
+        stops = queue.stop_count if queue else 0
+
+        interrupted = False
+        commands = _STOP_COMMANDS | {"media_seek", "media_play", "play_media"}
+
+        @callback
+        def command(event):
+            nonlocal interrupted
+            if event.context.id != context.id and _targets_player(
+                self.hass, event, player, commands
+            ):
+                interrupted = True
+
+        def cancelled():
+            current = self.hass.states.get(player)
+            return (
+                interrupted
+                or not current
+                or current.state in ("idle", "off", "unavailable", "unknown")
+                or current.attributes.get("media_content_id") not in (None, "", ticket.url)
+                or self.streams.tickets.get(ticket.key) is not ticket
+                or self.active.get(player) is not queue
+                or (queue is not None and queue.stop_count != stops)
+            )
+
+        await self.streams.file(ticket.key)
+        state = self.hass.states.get(player)
+        if cancelled() or state.attributes.get("media_content_id") != ticket.url:
+            raise AccountError("queue_changed")
+        position = _position(state, paused=True)
+        if (
+            position is None
+            or not state.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.SEEK
+        ):
+            raise AccountError("resume_unconfirmed")
+
+        def measured():
+            if not self._playing(player, ticket):
+                return None
+            state = self.hass.states.get(player)
+            if not state.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.SEEK:
+                return None
+            return _position(state)
+
+        def aligned():
+            now = measured()
+            return now is not None and abs(now - position) <= 2
+
+        async def check_position():
+            await self._wait_state(player, lambda: cancelled() or measured() is not None)
+            await self.streams.file(ticket.key)
+            if cancelled() or (now := measured()) is None:
+                raise AccountError("queue_changed")
+            return now
+
+        unsubscribe = self.hass.bus.async_listen(EVENT_CALL_SERVICE, command)
+        try:
+            await self.hass.services.async_call(
+                "media_player", "media_play", {"entity_id": player}, blocking=True, context=context
+            )
+            # A stale frame can echo the paused position just before restarting at
+            # zero. Accept a stable acknowledgement and allow one corrective retry.
+            attempts = 0
+            while True:
+                now = await check_position()
+                if aligned():
+                    # Station normally updates every second. Allow for the
+                    # next report and time elapsed while audio was playing.
+                    stamp = monotonic()
+                    await asyncio.sleep(1.5)
+                    now = await check_position()
+                    if -2 <= now - position <= 2 + monotonic() - stamp:
+                        return {"success": True}
+                if now > 4 or attempts >= 2:
+                    raise AccountError("resume_unconfirmed")
+                attempts += 1
+                await self.hass.services.async_call(
+                    "media_player",
+                    "media_seek",
+                    {"entity_id": player, "seek_position": position},
+                    blocking=True,
+                    context=context,
+                )
+                await self._wait_state(player, lambda: cancelled() or aligned())
+        except TimeoutError:
+            raise AccountError("resume_unconfirmed") from None
         finally:
             unsubscribe()
 

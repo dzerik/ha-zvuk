@@ -1287,3 +1287,112 @@ async def test_station_blank_before_final_frame(
     else:
         assert len(calls) == 1
     assert not station_clock
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "restart",
+        "kept",
+        "foreign",
+        "pause",
+        "stale",
+        "no_seek",
+        "single",
+        "manual_seek",
+        "late_zero",
+        "late_ack",
+        "single_pause",
+        "user_seek",
+    ],
+)
+async def test_station_resume_preserves_position(hass, player, station_run, hass_ws_client, case):
+    """YandexStation media_play sends the paused URL to the Station again."""
+    manager, initial, _ = station_run
+    queue = manager.active[player]
+    ticket = queue.ticket
+    actions = []
+    features = 516031 if case != "no_seek" else 516029
+
+    def frame(state, position, media_id=ticket.url):
+        hass.states.async_set(
+            player,
+            state,
+            {
+                "supported_features": features,
+                "media_content_id": media_id,
+                "media_position": position,
+                "media_duration": 154,
+            },
+        )
+
+    async def play(call):
+        assert call.data["entity_id"] == player
+        actions.append("play")
+        if case == "foreign":
+            frame("playing", 1, "radio")
+        elif case == "pause":
+            await hass.services.async_call(
+                "media_player", "media_pause", {"entity_id": player}, blocking=True
+            )
+            frame("paused", 1)
+        elif case == "kept":
+            frame("playing", 8.32)
+        elif case == "manual_seek":
+            frame("playing", 84.39)
+        elif case == "late_zero":
+            frame("playing", 8.19)
+            hass.loop.call_later(1.03, frame, "playing", 0.23)
+        elif case == "single_pause":
+            await hass.services.async_call(
+                "media_player", "media_pause", {"entity_id": player}, blocking=True
+            )
+            frame("playing", 0.5)
+        elif case == "user_seek":
+            await hass.services.async_call(
+                "media_player",
+                "media_seek",
+                {"entity_id": player, "seek_position": 3.0},
+                blocking=True,
+            )
+        else:
+            frame("playing", 1.02)
+
+    async def seek(call):
+        assert call.data["entity_id"] == player
+        actions.append(call.data["seek_position"])
+        frame("playing", call.data["seek_position"] + 0.1)
+        if case == "late_ack" and len(actions) == 2:
+            hass.loop.call_later(1.33, frame, "playing", 0.57)
+
+    hass.services.async_register("media_player", "media_play", play)
+    hass.services.async_register("media_player", "media_seek", seek)
+    async_mock_service(hass, "media_player", "media_pause")
+    frame("playing", 7.3)
+    frame("paused", 8.19)
+    await hass.async_block_till_done()
+    args = {"revision": queue.revision}
+    if case in ("single", "single_pause"):
+        manager._remove(player, revoke=False)
+        args = {"track_id": "42"}
+    if case == "stale":
+        args["revision"] = "old"
+    client = await hass_ws_client()
+    await client.send_json_auto_id(
+        {"type": "zvuk/queue", "action": "resume", "player": player, **args}
+    )
+    reply = await client.receive_json()
+    assert len(initial) == 1
+    if case in ("restart", "kept", "single", "late_zero", "late_ack"):
+        assert reply["success"], reply.get("error")
+        assert actions == {"kept": ["play"], "late_ack": ["play", 8.19, 8.19]}.get(
+            case, ["play", 8.19]
+        )
+        if case != "single":
+            assert manager.active[player] is queue and queue.index == 0
+    else:
+        assert not reply["success"]
+        assert actions == {"stale": [], "no_seek": [], "user_seek": ["play", 3.0]}.get(
+            case, ["play"]
+        )
+    await client.close()
