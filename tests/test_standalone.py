@@ -1248,7 +1248,7 @@ async def test_manual_station_skip_rechecks_after_download(
         assert len(calls) == 1
 
 
-@pytest.mark.parametrize("case", ["held", "reset", "early", "late", "manual", "other"])
+@pytest.mark.parametrize("case", ["held", "reset", "early", "late", "manual", "other", "delayed"])
 async def test_station_blank_before_final_frame(
     hass, player, station_run, station_clock, monkeypatch, case
 ):
@@ -1262,20 +1262,20 @@ async def test_station_blank_before_final_frame(
     now += 0.962
     report("paused", 0, media_id=None, duration=None)
     await hass.async_block_till_done()
-    assert not station_clock and len(calls) == 1
+    assert len(station_clock) == (0 if case == "early" else 1) and len(calls) == 1
     if case == "manual":
         async_mock_service(hass, "media_player", "media_pause")
         await hass.services.async_call(
             "media_player", "media_pause", {"entity_id": player}, blocking=True
         )
-    now += 4 if case == "late" else 0.995
+    now += 4 if case == "late" else 3.2 if case == "delayed" else 0.995
     report("paused", 0, media_id=None, duration=None)
     if case == "other":
         report("paused", 1649.943, media_id="other", duration=1650)
     else:
         report("paused", 1649.943, duration=1650)
     await hass.async_block_till_done()
-    if case in ("held", "reset"):
+    if case in ("held", "reset", "delayed"):
         assert len(station_clock) == 1
         if case == "reset":
             report("paused", 0, media_id=None, duration=None)
@@ -1698,3 +1698,47 @@ async def test_prefetch_falls_back_to_fresh_track(
     assert ("&filename=" in calls[1].data["media_content_id"]) == (reason == "delivery")
     if cached:
         assert cached.key not in manager.streams.tickets
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["held", "duplicate", "middle", "resume", "stop", "foreign", "stale", "duration", "early"],
+)
+async def test_station_ends_with_only_an_empty_pause(
+    hass, station_run, player, station_clock, monkeypatch, case
+):
+    """Some final pauses lose the URL and duration together, with no followup frame."""
+    manager, calls, report = station_run
+    now = 100.0
+    monkeypatch.setattr("custom_components.zvuk.queue.monotonic", lambda: now)
+    before = 60 if case == "middle" else 152.2 if case == "early" else 153.8
+    report("playing", before, duration=170 if case == "duration" else 154)
+    await hass.async_block_till_done()
+    now += 20 if case == "stale" else 0.9
+    report("paused", 0, media_id=None, duration=None)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+    if case in ("middle", "stale", "duration", "early"):
+        assert not station_clock
+        return
+    assert len(station_clock) == 1
+    check = station_clock[0]
+    if case == "resume":
+        report("playing", 153.98)
+    if case == "foreign":
+        report("playing", 1, media_id="radio")
+    if case == "duplicate":
+        report("paused", 0, media_id=None, duration=None)
+    if case == "stop":
+        async_mock_service(hass, "media_player", "media_stop")
+        await hass.services.async_call(
+            "media_player", "media_stop", {"entity_id": player}, blocking=True
+        )
+    await hass.async_block_till_done()
+    now += 3.5
+    check(None)
+    await hass.async_block_till_done()
+    if case in ("held", "duplicate"):
+        assert len(calls) == 2 and manager.active[player].index == 1
+    else:
+        assert len(calls) == 1

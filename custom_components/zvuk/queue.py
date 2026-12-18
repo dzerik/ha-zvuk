@@ -25,6 +25,7 @@ from .transfer import Transfer, _position
 
 # A Station can hold the final frame for 47s. Do not wait for metadata cleanup.
 _STATION_HOLD_SECONDS = 1.5
+_STATION_GAP_SECONDS = 3.5
 _STATION_RESET_SECONDS = 20  # Reject stale callbacks if the event loop was suspended.
 
 
@@ -353,7 +354,7 @@ class Queues:
 
         @callback
         def changed(event):
-            self._observe(player, queue, event.data["new_state"])
+            self._observe(player, queue, event.data["new_state"], event.data.get("old_state"))
 
         queue.unsubscribe = async_track_state_change_event(self.hass, player, changed)
         if queue.ticket.destination.platform == "yandex_station":
@@ -736,7 +737,7 @@ class Queues:
             q.completion = Completion(q, state.state)
             self.hass.async_create_task(self._advance(player, q.completion))
 
-    def _observe(self, player, q, state):
+    def _observe(self, player, q, state, previous=None):
         if self.active.get(player) is not q:
             return
         if state is None or state.state in ("off", "unavailable", "unknown"):
@@ -757,7 +758,7 @@ class Queues:
             self._remove(player)
             return
         if q.ticket.destination.platform == "yandex_station":
-            if self._station_pause(player, q, state):
+            if self._station_pause(player, q, state, previous):
                 return
         if state.state == "playing":
             if content != q.ticket.url:
@@ -797,7 +798,50 @@ class Queues:
             else:
                 self._finish(player, q, state)
 
-    def _station_pause(self, player, q, state):
+    def _wait_empty_end(self, player, q, previous):
+        """Confirm a sustained reset directly after a fresh sample of our stream."""
+        if (
+            not previous
+            or previous.state != "playing"
+            or q.index + 1 >= len(q.tracks)
+            and not q.personal
+        ):
+            return
+        attrs = previous.attributes
+        duration = attrs.get("media_duration")
+        position = attrs.get("media_position")
+        elapsed = q.station_gap - q.started
+        if not (
+            attrs.get("media_content_id") == q.ticket.url
+            and type(duration) in (float, int)
+            and type(position) in (float, int)
+            and duration > 2
+            and abs(duration - q.ticket.track["duration"]) <= 1
+            and 0 <= elapsed <= 2.5
+            and duration - 2 < position <= duration + 0.5
+            and position + elapsed >= duration - 0.6
+        ):
+            return
+
+        @callback
+        def confirm(_now):
+            if self.active.get(player) is not q or q.cancel_end is not cancel:
+                return
+            q.cancel_end = None
+            current = self.hass.states.get(player)
+            if (
+                current
+                and not q.interrupted
+                and q.station_gap is not None
+                and monotonic() - q.station_gap <= _STATION_RESET_SECONDS
+                and _station_reset(current)
+            ):
+                self._finish(player, q, current)
+
+        # Real blank reports during playback lasted up to 2.08 seconds.
+        cancel = q.cancel_end = async_call_later(self.hass, _STATION_GAP_SECONDS, confirm)
+
+    def _station_pause(self, player, q, state, previous):
         """Advance on reset or a stable final pause, whichever comes first."""
         if q.interrupted:
             # One stale playing report after a stop must not re-arm continuation.
@@ -815,6 +859,10 @@ class Queues:
         # The Station can also send the blank frame *before* the final
         # pause. Only bridge a short gap after a verified near-end report.
         gap = q.station_gap
+        if gap is not None and _station_reset(state) and not q.interrupted:
+            return False  # Duplicate empty frames must not extend the wait.
+        if gap is not None:
+            q.cancel_station_end()
         q.station_gap = None
         end = q.station_end
         if q.interrupted or not _station_final(q, state):
@@ -826,10 +874,9 @@ class Queues:
             if not q.interrupted and _station_reset(state):
                 if q.started is not None and abs(q.position - q.ticket.track["duration"]) <= 2:
                     q.station_gap = monotonic()
-                else:
-                    q.station_gap = gap  # Repeated blank frames never extend it.
+                    self._wait_empty_end(player, q, previous)
             return False
-        recent_gap = gap is not None and monotonic() - gap <= 3
+        recent_gap = gap is not None and monotonic() - gap <= _STATION_GAP_SECONDS
         if end is not None or (q.started is None and not recent_gap):
             return False
         if q.index + 1 >= len(q.tracks) and not q.personal:
