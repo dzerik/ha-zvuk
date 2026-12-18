@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util.ssl import get_default_context
-from zvuk_api import ZvukClient
+from python_zvuk import ZvukClient
 
 from .const import DOMAIN
 from .music_account import AccountError, MusicAccounts
@@ -16,12 +16,12 @@ from .stream import Streams
 class Runtime:
     """Manage network resources, playback grants and listeners together."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, *, device_id: str) -> None:
         self.hass = hass
         self.catalogue = ZvukClient(
             language=hass.config.language, ssl_context=get_default_context()
         )
-        self.accounts = MusicAccounts(hass, on_change=self._invalidate)
+        self.accounts = MusicAccounts(hass, device_id=device_id, on_change=self._invalidate)
         self.streams = Streams(hass, self.accounts)
         self.queues = Queues(hass, self.streams)
         self.closed = False

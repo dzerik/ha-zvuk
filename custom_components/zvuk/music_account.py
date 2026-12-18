@@ -12,8 +12,8 @@ from time import monotonic
 from uuid import uuid4
 
 from homeassistant.helpers.storage import Store
-from zvuk_api import PersonalAuthError, PersonalZvuk, TrackUnavailable
-from zvuk_api.lyrics import Lyrics, cached_lines, parse_lrc
+from python_zvuk import PersonalAuthError, PersonalZvuk, TrackUnavailable
+from python_zvuk.lyrics import Lyrics, cached_lines, parse_lrc
 
 from . import zvuk_features as features
 from .const import DOMAIN
@@ -36,11 +36,11 @@ def get_accounts(hass):
 class MusicAccounts:
     """Serialize actions per HA owner and commit changes to a single private store."""
 
-    def __init__(self, hass, *, factory=None, on_change=None):
+    def __init__(self, hass, *, device_id=None, factory=None, on_change=None):
         self.hass = hass
         self.store = Store(hass, 1, _KEY, private=True, atomic_writes=True)
         self._factory = factory or (
-            lambda token: PersonalZvuk(token, language=hass.config.language)
+            lambda token: PersonalZvuk(token, device_id=device_id, language=hass.config.language)
         )
         self._on_change = on_change
         self.legacy = Store(hass, 1, "sboom_ha.zvuk_accounts", private=True)

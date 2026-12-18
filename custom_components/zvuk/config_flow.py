@@ -8,7 +8,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import Context, callback
 from homeassistant.helpers import selector
-from zvuk_api import PersonalAuthError
+from python_zvuk import DeviceLimitExceeded, PersonalAuthError
 
 from .access import current_user, target
 from .const import DOMAIN
@@ -123,6 +123,8 @@ class ProfileOptions(OptionsFlow):
                         if destination.native:
                             raise AccountError("invalid_player")
                     await accounts.authorize(user.id, self._revision, destination)
+            except DeviceLimitExceeded:
+                errors["base"] = "device_limit"
             except PersonalAuthError:
                 errors["base"] = "invalid_token"
             except AccountError as error:

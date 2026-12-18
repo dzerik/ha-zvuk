@@ -19,8 +19,8 @@ from pytest_homeassistant_custom_component.common import (
     MockUser,
     async_mock_service,
 )
+from python_zvuk.zvuk_personal import PersonalError
 from yarl import URL
-from zvuk_api.zvuk_personal import PersonalError
 
 from custom_components.zvuk import stream
 from custom_components.zvuk.access import target
@@ -1059,7 +1059,7 @@ async def test_station_delayed_reset_after_frozen(hass, station_run, monkeypatch
 
 @pytest.mark.parametrize("reason", ["unavailable", "network", "limit"])
 async def test_auto_advance_skips_only_explicitly_missing_tracks(hass, station_run, reason):
-    from zvuk_api.zvuk_personal import TrackUnavailable
+    from python_zvuk.zvuk_personal import TrackUnavailable
 
     manager, calls, report = station_run
     queue = next(iter(manager.active.values()))
@@ -1777,7 +1777,7 @@ async def test_station_reports_same_whole_second_past_nominal_end(
 async def test_sdk_error_uses_ha_translation(
     hass, entry, hass_ws_client, monkeypatch, language, expected
 ):
-    from zvuk_api import OperationError
+    from python_zvuk import OperationError
 
     hass.config.language = language
     client = await hass_ws_client()
@@ -1791,3 +1791,39 @@ async def test_sdk_error_uses_ha_translation(
     assert error["translation_domain"] == "zvuk"
     assert error["translation_key"] == error["code"] == "playlist_not_found"
     assert expected.lower() in error["message"].lower()
+
+
+async def test_device_limit_is_distinct_from_expired_auth(hass, entry, hass_ws_client, monkeypatch):
+    from python_zvuk import DeviceLimitExceeded
+
+    client = await hass_ws_client()
+    monkeypatch.setattr(
+        entry.runtime_data.catalogue,
+        "search",
+        AsyncMock(side_effect=DeviceLimitExceeded("device_limit")),
+    )
+    await client.send_json_auto_id({"type": "zvuk/search", "query": "AC/DC"})
+    error = (await client.receive_json())["error"]
+    assert error["translation_key"] == error["code"] == "device_limit"
+
+
+async def test_account_device_id_survives_reload(hass, monkeypatch):
+    from uuid import UUID
+
+    ids = []
+
+    def make_client(token, **kwargs):
+        ids.append(kwargs["device_id"])
+        return AsyncMock()
+
+    monkeypatch.setattr("custom_components.zvuk.music_account.PersonalZvuk", make_client)
+    cfg = MockConfigEntry(domain="zvuk")
+    cfg.add_to_hass(hass)
+    for _ in range(2):
+        assert await hass.config_entries.async_setup(cfg.entry_id)
+        client = cfg.runtime_data.accounts._factory(_SAMPLE)
+        await client.aclose()
+        assert await hass.config_entries.async_unload(cfg.entry_id)
+        await hass.async_block_till_done()
+    assert ids[0] == ids[1] and ids[0] != cfg.entry_id
+    assert UUID(ids[0]).version == 5

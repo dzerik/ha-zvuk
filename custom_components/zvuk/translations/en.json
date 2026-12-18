@@ -129,6 +129,9 @@
     "invalid_catalogue_page": {
       "message": "Invalid catalogue page."
     },
+    "device_limit": {
+      "message": "The Zvuk device limit has been reached."
+    },
     "invalid_search": {
       "message": "Enter a search term of 1–200 characters."
     },
@@ -228,6 +231,7 @@
       }
     },
     "error": {
+      "device_limit": "The Zvuk device limit has been reached.",
       "invalid_token": "Check your Zvuk token.",
       "not_connected": "Connect your Zvuk account. For unattended playback, authorize a player in options.",
       "account_changed": "The account changed. Reopen options.",

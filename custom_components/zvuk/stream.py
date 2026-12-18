@@ -19,8 +19,9 @@ from aiohttp.resolver import ThreadedResolver
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import Context
 from homeassistant.helpers.network import get_url
+from python_zvuk import DeviceLimitExceeded
+from python_zvuk.zvuk_catalogue import USER_AGENT
 from yarl import URL
-from zvuk_api.zvuk_catalogue import USER_AGENT
 
 from .access import Target, target
 from .music_account import AccountError
@@ -274,7 +275,7 @@ class Streams:
                 self.tickets[key] = ticket
                 directory = None
                 return ticket
-        except AccountError:
+        except (AccountError, DeviceLimitExceeded):
             raise
         except Exception:
             raise AccountError("stream_failed") from None

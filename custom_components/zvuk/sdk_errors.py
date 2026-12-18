@@ -1,11 +1,12 @@
 """Translate public SDK conditions to allowlisted HA exception keys."""
 
-from zvuk_api import ZvukError
+from python_zvuk import ZvukError
 
 _ACTIONABLE = frozenset(
     {
         "invalid_catalogue_page",
         "invalid_search",
+        "device_limit",
         "section_unavailable",
         "track_unavailable",
         "playlist_changed",

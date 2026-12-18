@@ -5,8 +5,8 @@ from __future__ import annotations
 from unittest.mock import create_autospec
 
 import pytest
-from zvuk_api.spoken_catalogue import spoken_request
-from zvuk_api.zvuk_client import ZvukClient
+from python_zvuk.spoken_catalogue import spoken_request
+from python_zvuk.zvuk_client import ZvukClient
 
 BOOK = {"action": "book", "content_id": "17"}
 PODCAST = {"action": "podcast", "content_id": "23"}

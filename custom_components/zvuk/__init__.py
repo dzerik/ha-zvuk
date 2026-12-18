@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import NAMESPACE_URL, uuid5
+
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
@@ -9,7 +11,7 @@ from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
-from zvuk_api import ZvukError
+from python_zvuk import ZvukError
 
 from . import websocket_api
 from .access import target
@@ -191,7 +193,8 @@ async def _play(call: ServiceCall) -> None:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry[Runtime]) -> bool:
     """Open the optional in-process account API used by SBoom radio and karaoke."""
-    entry.runtime_data = service = Runtime(hass)
+    device_id = str(uuid5(NAMESPACE_URL, f"https://zvuk.com/installation/{entry.entry_id}"))
+    entry.runtime_data = service = Runtime(hass, device_id=device_id)
     hass.data["zvuk_account_api"] = service.accounts
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, service.close))
     return True

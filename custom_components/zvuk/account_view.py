@@ -45,7 +45,10 @@ async def connect_response(hass, user, request):
     except AccountError as exc:
         return error(str(exc), 409 if str(exc) == "account_changed" else 400)
     except Exception as exc:
-        from zvuk_api import PersonalAuthError
+        from python_zvuk import DeviceLimitExceeded, PersonalAuthError
+
+        if isinstance(exc, DeviceLimitExceeded):
+            return error("device_limit", 409)
 
         if isinstance(exc, PersonalAuthError):
             return error("invalid_token", 400)

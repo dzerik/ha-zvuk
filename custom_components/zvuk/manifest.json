@@ -10,13 +10,13 @@
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "single_config_entry": true,
-  "version": "1.7.3b3",
+  "version": "1.7.3b4",
   "dependencies": [
     "http",
     "websocket_api",
     "media_source"
   ],
   "requirements": [
-    "python-zvuk==0.3.0"
+    "python-zvuk==0.4.0"
   ]
 }
