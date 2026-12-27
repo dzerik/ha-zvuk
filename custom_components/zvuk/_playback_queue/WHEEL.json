@@ -1,0 +1,12 @@
+{
+  "distribution": "playback-queue",
+  "files": {
+    "LICENSE": "0f5d48c59716840cd2ffc85a03b34d013404a2bfc8e3c227e66f7f03559ad3bb",
+    "LICENSE.sboom": "4eeeabc2a398a3883c2ad9806f91776d2a4b4b6614fb22613b0565a86ec0bb9a",
+    "__init__.py": "a902cd8343a218e1535d1c49b60fa946c267855e6b7590aff3911fe2c6a98d90",
+    "bookmarks.py": "0ca3c7fe97c22233edeb7f413aee649f99eab3c750f7787f5fb7e635b64d3955",
+    "core.py": "9573c954dd5e8331a5e0763e756e424edd15f909a4e155ede538b7225b758c46",
+    "py.typed": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "version": "0.3.0"
+}

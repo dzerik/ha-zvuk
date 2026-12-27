@@ -604,3 +604,30 @@ async def test_transfer_keeps_wave_context_without_reporting_a_skip(
     await hass.async_block_till_done()
     assert api.flow.await_count == 2
     assert api.flow.await_args.kwargs["feedback"]["playDuration"] == 11
+
+
+async def test_edit_after_idle_advances_to_updated_next_row(
+    hass, entry, playback, player, monkeypatch
+):
+    """Edit the future rows while the single completion task is waiting to run."""
+    command, calls = playback
+    start = await command("start", track_ids=["42", "43", "42"])
+    queues = entry.runtime_data.queues
+    advance = queues._advance
+    pending = []
+
+    async def hold(device, completion):
+        pending.append((device, completion))
+
+    monkeypatch.setattr(queues, "_advance", hold)
+    url = calls[0].data["media_content_id"]
+    frame(hass, player, "playing", url, 229)
+    frame(hass, player, "idle", url, 230)
+    frame(hass, player, "idle", url, 230)
+    await hass.async_block_till_done()
+    assert len(pending) == 1
+    await command("remove", start, index=1)
+    await advance(*pending[0])
+    await hass.async_block_till_done()
+    assert len(calls) == 2
+    assert (await command("status"))["entry_id"] == start["entry_ids"][2]

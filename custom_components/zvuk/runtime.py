@@ -5,9 +5,9 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util.ssl import get_default_context
-from zvuk_client import ZvukClient
 
 from .const import DOMAIN
+from .debug import Catalogue, Journal
 from .music_account import AccountError, MusicAccounts
 from .queue import Queues
 from .signin import SignIn
@@ -19,9 +19,8 @@ class Runtime:
 
     def __init__(self, hass: HomeAssistant, *, device_id: str) -> None:
         self.hass = hass
-        self.catalogue = ZvukClient(
-            language=hass.config.language, ssl_context=get_default_context()
-        )
+        self.journal = Journal()
+        self.catalogue = Catalogue(language=hass.config.language, ssl_context=get_default_context())
         self.accounts = MusicAccounts(hass, device_id=device_id, on_change=self._invalidate)
         self.login = SignIn(hass, self.accounts, device_id)
         self.streams = Streams(hass, self.accounts)
@@ -38,6 +37,9 @@ class Runtime:
         if self.closed:
             return
         self.closed = True
+        self.journal.close()
+        self.hass.data.pop("zvuk.journal", None)
+        self.hass.data.pop("zvuk.trace_native", None)
         self.hass.data.pop("zvuk_account_api", None)
         await self.login.close()
         await self.queues.async_close()

@@ -8,6 +8,7 @@ from uuid import uuid4
 import voluptuous as vol
 from homeassistant.helpers.storage import Store
 
+from ._playback_queue import restore
 from .const import DOMAIN
 
 
@@ -100,9 +101,9 @@ class QueueStore:
             except vol.Invalid:
                 continue
             snapshot = entry["snapshot"]
-            if not snapshot["index"] < len(snapshot["track_ids"]) == len(snapshot["entry_ids"]):
-                continue
-            if snapshot["entry_id"] != snapshot["entry_ids"][snapshot["index"]]:
+            try:
+                restore(snapshot)
+            except ValueError:
                 continue
             snapshot.update(restorable=True, revision=uuid4().hex)
             self.saved[entry["owner"], entry["destination"]["entity_id"]] = entry

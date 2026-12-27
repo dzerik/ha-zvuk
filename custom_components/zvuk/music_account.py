@@ -13,12 +13,13 @@ from uuid import uuid4
 
 from homeassistant.helpers.storage import Store
 from homeassistant.util.ssl import get_default_context
-from zvuk_client import PersonalAuthError, PersonalZvuk, TrackUnavailable
+from zvuk_client import PersonalAuthError, TrackUnavailable
 from zvuk_client.lyrics import Lyrics, parse_lrc
 from zvuk_client.lyrics_fallback import LyricsFallback, karaoke_lines
 
 from . import zvuk_features as features
 from .const import DOMAIN
+from .debug import Personal as PersonalZvuk
 from .music_library import _validate, library_page
 
 _KEY = f"{DOMAIN}.zvuk_accounts"

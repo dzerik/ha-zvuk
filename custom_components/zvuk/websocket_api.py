@@ -14,6 +14,8 @@ from zvuk_client.spoken_catalogue import spoken_request
 
 from .access import target
 from .const import DOMAIN
+from .debug import trace
+from .debug_requests import debug_command
 from .music_account import AccountError, get_accounts
 from .music_library import library_request
 from .play_sources import automation_catalogue
@@ -28,6 +30,11 @@ _QUERY = vol.All(str, vol.Length(min=1, max=200))
 _REVISION = vol.All(str, vol.Length(max=32))
 _INDEX = vol.All(int, vol.Range(min=0, max=1999))
 _TYPES = {
+    "debug": {
+        vol.Required("action"): vol.In(("list", "start", "stop", "clear", "detail", "run")),
+        vol.Optional("row_id"): vol.All(int, vol.Range(min=1)),
+        vol.Optional("request"): dict,
+    },
     "discover": {
         vol.Required("section"): vol.All(
             str, vol.Match(r"^(?:main|new|genres|editorial|radio|related|[a-z0-9_]{1,48}_grid)\Z")
@@ -255,12 +262,16 @@ async def _dispatch(hass, connection, msg):
         return {
             "version": 1,
             "ready": ready,
-            "features": ["music", "catalogue", "account", "stream", "automations"] if ready else [],
+            "features": ["music", "catalogue", "account", "stream", "automations", "diagnostics"]
+            if ready
+            else [],
         }
     if command == "account":
         return await _account(hass, user, msg)
     service = runtime(hass)
     client = service.catalogue
+    if command == "debug":
+        return await debug_command(service, connection, msg, _TYPES, _dispatch)
     if command == "automation_catalogue":
         result = await automation_catalogue(service, user)
         result["sboom_personal"] = callable(hass.data.get("sboom_ha.play_personal"))
@@ -371,9 +382,15 @@ async def handle(hass, connection, msg):
         async with asyncio.timeout(
             110 if msg["type"] in ("zvuk/queue", "zvuk/spoken_play") else 45
         ):
-            result = await _dispatch(hass, connection, msg)
-        if result is None:
-            raise AccountError("not_found")
+            if msg["type"] in ("zvuk/debug", "zvuk/capabilities") or not connection.user:
+                result = await _dispatch(hass, connection, msg)
+            else:
+                request = {key: value for key, value in msg.items() if key != "id"}
+                with trace(hass, connection.user.id, msg["type"], request) as span:
+                    result = await _dispatch(hass, connection, msg)
+                    if result is None:
+                        raise AccountError("not_found")
+                    span["response"] = result
     except AccountError as error:
         code = str(error)
     except ZvukError as error:

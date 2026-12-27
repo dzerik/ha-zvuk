@@ -8,6 +8,7 @@ import socket
 from yarl import URL
 
 from .access import target
+from .debug import trace
 from .music_account import AccountError
 from .stream import PublicResolver, _check_url
 
@@ -58,16 +59,23 @@ async def play_station(
             await verify()
         if service.closed or not valid():
             raise AccountError("queue_changed")
-        await hass.services.async_call(
-            "media_player",
-            "play_media",
-            {
-                "entity_id": player,
-                "media_content_id": source,
-                "media_content_type": "music",
-                "extra": {"metadata": {"metadataType": 3, "title": title}},
-            },
-            blocking=True,
-            context=context,
-        )
+        with trace(
+            hass,
+            context.user_id,
+            "media_player.play_media",
+            {"player": player, "kind": "station", "content_id": content_id, "title": title},
+        ) as span:
+            await hass.services.async_call(
+                "media_player",
+                "play_media",
+                {
+                    "entity_id": player,
+                    "media_content_id": source,
+                    "media_content_type": "music",
+                    "extra": {"metadata": {"metadataType": 3, "title": title}},
+                },
+                blocking=True,
+                context=context,
+            )
+            span["response"] = {"accepted": True}
     return {"id": content_id, "type": "station", "title": title}

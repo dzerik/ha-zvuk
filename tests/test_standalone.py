@@ -138,7 +138,7 @@ async def test_ws_capabilities_and_isolation(
     assert (await send("capabilities"))["result"] == {
         "version": 1,
         "ready": True,
-        "features": ["music", "catalogue", "account", "stream", "automations"],
+        "features": ["music", "catalogue", "account", "stream", "automations", "diagnostics"],
     }
     lookup = AsyncMock(return_value={"tracks": [{"id": "42"}]})
     monkeypatch.setattr(entry.runtime_data.catalogue, "search", lookup)
@@ -698,7 +698,9 @@ async def test_station_no_unconfirmed_continuation(hass, station_run, case, monk
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("change", ["playing", "foreign", "early_pause"])
+@pytest.mark.parametrize(
+    "change", ["playing", "foreign", "early_pause", "missing_position", "wrong_duration"]
+)
 async def test_station_rechecks_before_sending_next(hass, station_run, change, monkeypatch):
     _, calls, report = station_run
     original = stream._download
@@ -712,6 +714,10 @@ async def test_station_rechecks_before_sending_next(hass, station_run, change, m
             report("playing", 0, media_id="other")
         elif change == "playing":
             report("playing", 10)
+        elif change == "missing_position":
+            report("paused", None, media_id=None, duration=None)
+        elif change == "wrong_duration":
+            report("paused", 154, duration=149)
         else:
             report("paused", 15)
         await asyncio.sleep(0)
@@ -1068,7 +1074,14 @@ async def test_auto_advance_skips_only_explicitly_missing_tracks(hass, station_r
     queue = next(iter(manager.active.values()))
     personal = manager.streams.accounts._clients[queue.ticket.owner][0]
     if reason == "limit":
-        queue.tracks.extend(str(i) for i in range(45, 80))
+        manager._edit(
+            queue,
+            {
+                "action": "enqueue",
+                "revision": queue.revision,
+                "track_ids": [str(i) for i in range(45, 80)],
+            },
+        )
     resolve = personal.stream.side_effect
     attempted = []
 
@@ -1830,3 +1843,19 @@ async def test_account_device_id_survives_reload(hass, monkeypatch):
         await hass.async_block_till_done()
     assert ids[0] == ids[1] and ids[0] != cfg.entry_id
     assert UUID(ids[0]).version == 5
+
+
+@pytest.mark.parametrize(("position", "duration"), [(False, None), (0, False)])
+async def test_invalid_empty_pause_does_not_confirm_end(
+    hass, station_run, station_clock, position, duration
+):
+    """False in a broken report is not a measured zero."""
+    _, calls, report = station_run
+    report("playing", 153.5)
+    report("paused", 153.8)
+    await hass.async_block_till_done()
+    assert len(station_clock) == 1
+    report("paused", position, media_id=None, duration=duration)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+    assert not station_clock

@@ -26,6 +26,7 @@ from zvuk_client.audio import AudioInfo
 from zvuk_client.zvuk_catalogue import USER_AGENT
 
 from .access import Target, target
+from .debug import trace
 from .music_account import AccountError
 
 _MAX_BYTES = 64 * 1024 * 1024
@@ -306,6 +307,24 @@ class Streams:
     async def prepare(
         self, owner, revision, destination, track_id, *, transcode=False, kind="track"
     ):
+        with trace(
+            self.hass,
+            owner,
+            "stream.prepare",
+            {
+                "player": destination.entity_id if destination else "",
+                "content_id": track_id,
+                "kind": kind,
+                "transcode": transcode,
+            },
+        ) as span:
+            ticket = await self._prepare(
+                owner, revision, destination, track_id, transcode=transcode, kind=kind
+            )
+            span["response"] = ticket.track
+            return ticket
+
+    async def _prepare(self, owner, revision, destination, track_id, *, transcode, kind):
         """Issue a bounded one-track URL after a fresh owner and target check."""
         if self._closed or self._loading >= 3 or len(self.tickets) + self._loading >= _MAX_TICKETS:
             raise AccountError("stream_busy")

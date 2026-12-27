@@ -43,6 +43,7 @@ NATIVE = {
     "playlist": "playlist",
     "artist": "artist",
     "book": "abook",
+    "chapter": "chapter",
     "podcast": "podcast",
 }
 
@@ -275,9 +276,9 @@ async def play(call):
     destination = await target(hass, context, player)
     if destination.native:
         kind = data.get("source")
-        if data.get("transcode") or kind in {"station", "episode", "chapter"}:
+        if data.get("transcode") or kind in {"station", "episode"}:
             raise AccountError("invalid_player")
-        if kind in {"book", "podcast"} or (
+        if kind in {"book", "chapter", "podcast"} or (
             (kind in NATIVE or kind == "search")
             and "content_ids" not in data
             and not _modified(data)

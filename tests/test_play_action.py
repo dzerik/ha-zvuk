@@ -324,10 +324,26 @@ async def test_sboom_shared_resolution(hass, entry, signed, hass_admin_user, mon
     )
     await run(hass, dest.entity_id, source="track", content_ids=["2", "3"], content_filter="kids")
     assert [t["id"] for t in pages[1]["tracks"]] == ["2"]
-    for source in ("station", "episode", "chapter"):
+    for source in ("station", "episode"):
         with pytest.raises(ServiceValidationError):
             await run(hass, dest.entity_id, source=source, content_id="42")
     assert len(pages) == 2 and not ancient
+    await run(hass, dest.entity_id, source="chapter", content_id="42")
+    assert dict(ancient[0].data) == {"kind": "chapter", "id": "42", "device_id": "speaker"}
+    assert len(pages) == 2
+
+
+@pytest.mark.parametrize(("source", "kind"), [("book", "abook"), ("chapter", "chapter")])
+async def test_native_audiobook_target(hass, entry, monkeypatch, source, kind):
+    from custom_components.zvuk import play
+    from custom_components.zvuk.access import Target
+
+    player = "media_player.sber"
+    dest = Target(player, "r", "sboom_ha", "speaker")
+    monkeypatch.setattr(play, "target", AsyncMock(return_value=dest))
+    calls = async_mock_service(hass, "sboom_ha", "play_music")
+    await run(hass, player, source=source, content_id="31")
+    assert dict(calls[0].data) == {"kind": kind, "id": "31", "device_id": "speaker"}
 
 
 async def test_native_target(hass, entry, monkeypatch):

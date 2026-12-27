@@ -17,6 +17,7 @@ from . import websocket_api
 from .access import target
 from .account_view import register_account_view
 from .const import DOMAIN
+from .debug import trace
 from .music_account import AccountError
 from .play import PLAY_SCHEMA
 from .play import play as play_source
@@ -82,6 +83,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def _handle(call: ServiceCall):
+    with trace(call.hass, call.context.user_id, f"zvuk.{call.service}", dict(call.data)) as span:
+        result = await _execute(call)
+        span["response"] = result if result is not None else {"accepted": True}
+        return result
+
+
+async def _execute(call: ServiceCall):
     """Keep service failures free of upstream URLs, response text and credentials."""
     try:
         if call.service == "play":
@@ -207,6 +215,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry[Runtime]) ->
     device_id = str(uuid5(NAMESPACE_URL, f"https://zvuk.com/installation/{entry.entry_id}"))
     entry.runtime_data = service = Runtime(hass, device_id=device_id)
     await service.queues.async_load()
+    hass.data["zvuk.journal"] = service.journal
+    hass.data["zvuk.trace_native"] = service.journal.trace
     hass.data["zvuk_account_api"] = service.accounts
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, service.close))
     return True
