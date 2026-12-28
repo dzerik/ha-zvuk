@@ -22,6 +22,7 @@ from .music_account import AccountError
 from .play import PLAY_SCHEMA
 from .play import play as play_source
 from .runtime import Runtime, runtime
+from .sberstack_notice import async_watch_sberstack_ui
 from .sdk_errors import sdk_error_key
 from .stream import StreamView
 
@@ -33,6 +34,7 @@ _PLAYER = cv.entity_domain("media_player")
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register actions and HTTP/WS endpoints once for this HA instance."""
     websocket_api.register(hass)
+    async_watch_sberstack_ui(hass, DOMAIN)
     hass.services.async_register(DOMAIN, "play", _handle, schema=PLAY_SCHEMA)
     register_account_view(hass)
     hass.http.register_view(StreamView())
