@@ -5,19 +5,19 @@
     "@dzerik"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/dzerik/ha-zvuk",
-  "issue_tracker": "https://github.com/dzerik/ha-zvuk/issues",
-  "integration_type": "service",
-  "iot_class": "cloud_polling",
-  "single_config_entry": true,
-  "version": "1.10.0rc1",
   "dependencies": [
     "http",
     "websocket_api",
     "media_source"
   ],
+  "documentation": "https://github.com/dzerik/ha-zvuk",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/dzerik/ha-zvuk/issues",
   "requirements": [
     "zvuk-client==1.1.0",
     "qrcode==8.3.1"
-  ]
+  ],
+  "single_config_entry": true,
+  "version": "1.10.0rc1"
 }
