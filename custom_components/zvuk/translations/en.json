@@ -318,7 +318,7 @@
       },
       "connect": {
         "title": "Connect or replace your account",
-        "description": "Sign in at zvuk.com and open the [profile](https://zvuk.com/api/tiny/profile). Paste the token value. HA saves it in private storage for the current user. Replacing the account revokes automation access.",
+        "description": "Sign in at zvuk.com and open the [profile]({profile_url}). Paste the token value. HA saves it in private storage for the current user. Replacing the account revokes automation access.",
         "data": {
           "token": "Zvuk token"
         }

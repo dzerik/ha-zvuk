@@ -180,4 +180,13 @@ class ProfileOptions(OptionsFlow):
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(title="", data={})
-        return self.async_show_form(step_id=action, data_schema=vol.Schema(schema), errors=errors)
+        return self.async_show_form(
+            step_id=action,
+            data_schema=vol.Schema(schema),
+            description_placeholders=(
+                {"profile_url": "https://zvuk.com/api/tiny/profile"}
+                if action == "connect"
+                else None
+            ),
+            errors=errors,
+        )

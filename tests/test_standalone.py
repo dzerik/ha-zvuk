@@ -166,6 +166,9 @@ async def test_options_login(hass, entry, hass_admin_user):
         assert menu["type"] == FlowResultType.MENU
         form = await options.async_configure(menu["flow_id"], {"next_step_id": "connect"})
         assert form["type"] == FlowResultType.FORM
+        assert form["description_placeholders"] == {
+            "profile_url": "https://zvuk.com/api/tiny/profile"
+        }
         result = await options.async_configure(form["flow_id"], {"token": _SAMPLE})
         assert result["type"] == FlowResultType.CREATE_ENTRY
         assert _SAMPLE not in repr((result, entry.data, entry.options))
