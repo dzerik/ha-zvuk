@@ -8,13 +8,20 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.translation import async_get_translations
+from zvuk_client import ZvukError
+from zvuk_client.spoken_catalogue import spoken_request
 
 from .access import target
 from .const import DOMAIN
+from .debug import trace
+from .debug_requests import debug_command
 from .music_account import AccountError, get_accounts
 from .music_library import library_request
+from .play_sources import automation_catalogue
+from .queue_store import OPTIONS, SOURCE
 from .runtime import runtime
-from .spoken_catalogue import spoken_request
+from .sdk_errors import sdk_error_key
 from .zvuk_export import export_status, export_track
 
 _ID = vol.All(str, vol.Match(r"^[1-9][0-9]{0,19}\Z"))
@@ -23,7 +30,34 @@ _QUERY = vol.All(str, vol.Length(min=1, max=200))
 _REVISION = vol.All(str, vol.Length(max=32))
 _INDEX = vol.All(int, vol.Range(min=0, max=1999))
 _TYPES = {
+    "debug": {
+        vol.Required("action"): vol.In(("list", "start", "stop", "clear", "detail", "run")),
+        vol.Optional("row_id"): vol.All(int, vol.Range(min=1)),
+        vol.Optional("request"): dict,
+    },
+    "discover": {
+        vol.Required("section"): vol.All(
+            str, vol.Match(r"^(?:main|new|genres|editorial|radio|related|[a-z0-9_]{1,48}_grid)\Z")
+        ),
+        vol.Optional("content_id"): _ID,
+        vol.Optional("offset"): _OFFSET,
+    },
+    "station": {
+        vol.Required("player"): cv.entity_domain("media_player"),
+        vol.Required("content_id"): _ID,
+    },
+    "mix": {
+        vol.Required("action"): vol.In(("gigamix", "atlas")),
+        vol.Required("revision"): _REVISION,
+        vol.Optional("prompt"): vol.All(str, vol.Length(min=1, max=500)),
+        vol.Optional("cursor"): vol.All(str, vol.Length(min=1, max=2048)),
+        vol.Optional("island"): vol.All(str, vol.Length(min=36, max=36)),
+        vol.Optional("wave"): bool,
+        vol.Optional("remake"): bool,
+        vol.Optional("confirm"): bool,
+    },
     "capabilities": {},
+    "automation_catalogue": {},
     "search": {
         vol.Required("query"): _QUERY,
         vol.Optional("quick"): bool,
@@ -101,12 +135,16 @@ _TYPES = {
         vol.Optional("edit_revision"): vol.All(str, vol.Length(min=64, max=64)),
     },
     "spoken_play": {
+        vol.Optional("source"): SOURCE,
+        vol.Optional("resume_chapter"): bool,
         vol.Required("player"): cv.entity_domain("media_player"),
         vol.Required("content_id"): _ID,
         vol.Required("kind"): vol.In(("chapter", "episode")),
         vol.Optional("transcode"): bool,
     },
     "current": {
+        vol.Optional("estimated"): bool,
+        vol.Optional("fallback"): bool,
         vol.Required("player"): cv.entity_domain("media_player"),
         vol.Optional("lyrics"): bool,
     },
@@ -118,6 +156,7 @@ _TYPES = {
         vol.Required("player"): cv.entity_domain("media_player"),
         vol.Optional("minutes"): vol.In((0, 15, 30, 45, 60, 90)),
     },
+    "recovery": {vol.Required("player"): cv.entity_domain("media_player")},
     "queue": {
         vol.Required("player"): cv.entity_domain("media_player"),
         vol.Required("action"): vol.In(
@@ -134,8 +173,12 @@ _TYPES = {
                 "resume",
                 "select",
                 "transfer",
+                "restore",
+                "configure",
             )
         ),
+        vol.Optional("source"): SOURCE,
+        vol.Optional("options"): OPTIONS,
         vol.Optional("destination"): cv.entity_domain("media_player"),
         vol.Optional("track_id"): _ID,
         vol.Optional("index"): _INDEX,
@@ -219,25 +262,68 @@ async def _dispatch(hass, connection, msg):
         return {
             "version": 1,
             "ready": ready,
-            "features": ["music", "catalogue", "account", "stream"] if ready else [],
+            "features": ["music", "catalogue", "account", "stream", "automations", "diagnostics"]
+            if ready
+            else [],
         }
     if command == "account":
         return await _account(hass, user, msg)
     service = runtime(hass)
     client = service.catalogue
+    if command == "debug":
+        return await debug_command(service, connection, msg, _TYPES, _dispatch)
+    if command == "automation_catalogue":
+        result = await automation_catalogue(service, user)
+        result["sboom_personal"] = callable(hass.data.get("sboom_ha.play_personal"))
+        return result
+    if command == "discover":
+        section = msg["section"]
+        if section == "radio":
+            return {"stations": await client.discover.stations(offset=msg.get("offset", 0))}
+        if section == "related":
+            return {"tracks": await client.discover.related(msg.get("content_id", ""))}
+        return await client.discover.grid(section)
+    if command == "station":
+        from .radio import play_station
+
+        return await play_station(
+            hass, service, connection.context(msg), msg["player"], msg["content_id"]
+        )
+    if command == "mix":
+        return await service.accounts.request(user.id, msg)
     if command == "music":
-        return await _music(hass, client, user.id, msg)
+        page = await _music(hass, client, user.id, msg)
+        if msg["action"] == "book" and msg.get("content_id"):
+            mark = await service.queues.bookmark(user.id, msg["content_id"])
+            if mark:
+                return {**page, "bookmark": mark}
+        return page
     if command == "delivery":
         station = await target(hass, connection.context(msg), msg["player"])
         mode = await service.accounts.station_delivery(user.id, station, msg.get("mode"))
         return {"mode": mode}
     if command == "spoken_play":
+        source = msg.get("source")
+        if (
+            source is not None
+            and (
+                msg["kind"] != "chapter"
+                or source["kind"] != "book"
+                or not source.get("id", "").isdecimal()
+            )
+        ) or (msg.get("resume_chapter") and not source):
+            raise AccountError("invalid_args")
         await service.queues.request(
             connection.context(msg),
             {
                 "player": msg["player"],
                 "action": "start",
                 "spoken_kind": msg["kind"],
+                **(
+                    {"source": source, "resume_chapter": msg.get("resume_chapter", False)}
+                    if source
+                    else {}
+                ),
                 "track_ids": [msg["content_id"]],
                 "transcode": msg.get("transcode", False),
             },
@@ -254,11 +340,26 @@ async def _dispatch(hass, connection, msg):
             duration = hass.states.get(player).attributes.get("media_duration")
             if not isinstance(duration, (int, float)):
                 duration = None
-            result = await service.accounts.karaoke(user.id, {**track, "lines": []}, duration)
+            result = await service.accounts.karaoke(
+                user.id,
+                {"track_id": track["track_id"], "revision": track["revision"], "lines": []},
+                duration,
+                use_fallback=msg.get("fallback", False),
+                estimated=msg.get("estimated", False),
+            )
             if track != await service.queues.current(context, player):
                 return {}
             return result
         return track
+    if command == "recovery":
+        snapshot = await service.queues.request(
+            connection.context(msg), {"player": msg["player"], "action": "status"}
+        )
+        if not snapshot.get("restorable"):
+            return {}
+        return {
+            key: snapshot[key] for key in ("source", "index", "position", "revision", "restorable")
+        }
     if command == "queue":
         return await service.queues.request(connection.context(msg), msg)
     if command == "track_meta":
@@ -281,35 +382,35 @@ async def handle(hass, connection, msg):
         async with asyncio.timeout(
             110 if msg["type"] in ("zvuk/queue", "zvuk/spoken_play") else 45
         ):
-            result = await _dispatch(hass, connection, msg)
-        if result is None:
-            raise AccountError("not_found")
+            if msg["type"] in ("zvuk/debug", "zvuk/capabilities") or not connection.user:
+                result = await _dispatch(hass, connection, msg)
+            else:
+                request = {key: value for key, value in msg.items() if key != "id"}
+                with trace(hass, connection.user.id, msg["type"], request) as span:
+                    result = await _dispatch(hass, connection, msg)
+                    if result is None:
+                        raise AccountError("not_found")
+                    span["response"] = result
     except AccountError as error:
-        reason = {
-            "unauthorized": "Нет доступа к действию.",
-            "not_loaded": "Сначала включите интеграцию Zvuk.",
-            "export_unavailable": "Для трека нет разрешённого источника файла.",
-            "export_failed": "Не удалось сохранить аудиофайл в медиатеку HA.",
-            "export_exists": "Файл уже есть в медиатеке HA.",
-            "not_connected": "Подключите личный аккаунт Zvuk.",
-            "queue_changed": "Очередь изменилась. Обновите список.",
-            "account_changed": "Подключение изменилось. Обновите раздел.",
-            "invalid_player": "Выберите доступный внешний плеер.",
-            "expired": "Снова войдите в Zvuk.",
-            "short_stream": "Zvuk предоставил только фрагмент трека. Проверьте подписку.",
-            "resume_unconfirmed": "Станция не подтвердила позицию после паузы.",
-            "transfer_busy": "Выберите свободный плеер или стереопару целиком.",
-            "transfer_unsupported": "Эти плееры не поддерживают передачу с текущей позиции.",
-            "transfer_unconfirmed": "Новый плеер не подтвердил трек или позицию. Исходный не останавливали.",
-            "transfer_uncertain": "Проверьте оба плеера. Остановка не подтверждена.",
-        }.get(str(error), "Zvuk не подтвердил операцию.")
-        connection.send_error(msg["id"], str(error), reason)
+        code = str(error)
+    except ZvukError as error:
+        code = sdk_error_key(error)
     except Unauthorized:
-        connection.send_error(msg["id"], "unauthorized", "Нет доступа к плееру.")
+        code = "unauthorized"
     except Exception:
-        connection.send_error(msg["id"], "zvuk_error", "Не удалось выполнить запрос к Zvuk.")
+        code = "zvuk_error"
     else:
         connection.send_result(msg["id"], result)
+        return
+
+    # HA clients can pick their own language. Supply a localized fallback for
+    # panels which still display only the message field.
+    translations = await async_get_translations(hass, hass.config.language, "exceptions", {DOMAIN})
+    prefix = f"component.{DOMAIN}.exceptions."
+    if f"{prefix}{code}.message" not in translations:
+        code = "zvuk_error"
+    reason = translations.get(f"{prefix}{code}.message", "The request to Zvuk failed.")
+    connection.send_error(msg["id"], code, reason, translation_domain=DOMAIN, translation_key=code)
 
 
 def register(hass):

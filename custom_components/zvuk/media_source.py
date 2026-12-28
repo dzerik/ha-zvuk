@@ -15,6 +15,7 @@ from homeassistant.core import Context
 
 from .access import current_user, target
 from .const import DOMAIN
+from .debug import trace
 from .runtime import runtime
 
 _SECTIONS = {
@@ -72,7 +73,17 @@ class ZvukSource(MediaSource):
     async def async_browse_media(self, item):
         """Show public discovery or the signed-in user's selected page."""
         try:
-            return await self._browse(item)
+            user = current_user()
+            section = (item.identifier or "").split("/")[0]
+            with trace(
+                item.hass,
+                user.id if user else None,
+                "media_source.browse_media",
+                {"section": section},
+            ) as span:
+                node = await self._browse(item)
+                span["response"] = {"title": node.title, "count": len(node.children or [])}
+                return node
         except Exception:
             raise BrowseError("Не удалось открыть раздел Zvuk.") from None
 
@@ -131,8 +142,14 @@ class ZvukSource(MediaSource):
     async def async_search_media(self, item, query):
         """Search the public catalogue without sharing profile-dependent results."""
         try:
-            data = await runtime(item.hass).catalogue.search(query.search_query[:200], limit=25)
-            return SearchMedia(result=list(_children(data)))
+            user = current_user()
+            fields = {"query": query.search_query[:200], "limit": 25}
+            with trace(
+                item.hass, user.id if user else None, "media_source.search_media", fields
+            ) as span:
+                data = await runtime(item.hass).catalogue.search(fields["query"], limit=25)
+                span["response"] = data
+                return SearchMedia(result=list(_children(data)))
         except Exception:
             raise BrowseError("Не удалось выполнить поиск в Zvuk.") from None
 

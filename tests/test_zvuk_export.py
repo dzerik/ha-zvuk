@@ -86,6 +86,17 @@ async def test_no_directory_links(env):
 
 async def test_export_ws_requires_admin_and_bound_session(env, monkeypatch):
     hass, _, _, request = env
+    hass.config.language = "en"
+    monkeypatch.setattr(
+        ws,
+        "async_get_translations",
+        AsyncMock(
+            return_value={
+                "component.zvuk.exceptions.unauthorized.message": "Access denied.",
+                "component.zvuk.exceptions.account_changed.message": "The account changed.",
+            }
+        ),
+    )
     manager = AsyncMock()
     manager.status.return_value = {"connected": True, "revision": "a" * 32}
     monkeypatch.setattr(ws, "get_accounts", lambda hass: manager)
@@ -104,7 +115,10 @@ async def test_export_ws_requires_admin_and_bound_session(env, monkeypatch):
     await ws.handle(hass, connection, message)
     connection.user.is_admin = True
     await ws.handle(hass, connection, {**message, "revision": "b" * 32})
-    assert connection.send_error.call_count == 2
+    assert [call.kwargs["translation_key"] for call in connection.send_error.call_args_list] == [
+        "unauthorized",
+        "account_changed",
+    ]
     request.assert_not_called()
     await ws.handle(hass, connection, message)
     connection.send_result.assert_called_once()

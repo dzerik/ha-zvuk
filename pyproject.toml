@@ -1,7 +1,10 @@
 [dependency-groups]
 dev = [
+    "zvuk-client==1.1.0",
+    "qrcode==8.3.1",
     "pytest-homeassistant-custom-component==0.13.375",
-    "ruff==0.16.1",
+    "habluetooth<10",  # The test plugin patches habluetooth.util.recover_adapter.
+    "ruff==0.17.8",
     "respx==0.23.1",
 ]
 

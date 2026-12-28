@@ -162,6 +162,10 @@ async def test_action_in_ha(
     assert {key for key, field in fields.items() if field["required"]} == {"player", "track_id"}
     translations = await async_get_translations(hass, language, "services", {"zvuk"})
     assert translations["component.zvuk.services.play_track.name"] == title
+    options = await async_get_translations(hass, language, "selector", {"zvuk"})
+    assert options["component.zvuk.selector.play_source.options.personal"] == (
+        "Мой поток" if language == "ru" else "My Flow"
+    )
 
 
 async def test_native_stereo_device_gets_exactly_one_call(hass, configured, player):

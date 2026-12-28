@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from .zvuk_personal import PersonalAuthError, PersonalError
+from zvuk_client import PersonalAuthError, PersonalError
 
 COLLECTIONS = {
     "track": "tracks",

@@ -12,12 +12,15 @@ from time import monotonic
 from uuid import uuid4
 
 from homeassistant.helpers.storage import Store
+from homeassistant.util.ssl import get_default_context
+from zvuk_client import PersonalAuthError, TrackUnavailable
+from zvuk_client.lyrics import Lyrics, parse_lrc
+from zvuk_client.lyrics_fallback import LyricsFallback, karaoke_lines
 
 from . import zvuk_features as features
 from .const import DOMAIN
-from .lyrics import Lyrics, _parse_lrc, cached_lines
+from .debug import Personal as PersonalZvuk
 from .music_library import _validate, library_page
-from .zvuk_personal import PersonalAuthError, PersonalZvuk, TrackUnavailable
 
 _KEY = f"{DOMAIN}.zvuk_accounts"
 
@@ -36,10 +39,13 @@ def get_accounts(hass):
 class MusicAccounts:
     """Serialize actions per HA owner and commit changes to a single private store."""
 
-    def __init__(self, hass, *, factory=PersonalZvuk, on_change=None):
+    def __init__(self, hass, *, device_id=None, factory=None, on_change=None):
         self.hass = hass
         self.store = Store(hass, 1, _KEY, private=True, atomic_writes=True)
-        self._factory = factory
+        self._factory = factory or (
+            lambda token: PersonalZvuk(token, device_id=device_id, language=hass.config.language)
+        )
+        self.fallback = LyricsFallback(ssl_context=get_default_context())
         self._on_change = on_change
         self.legacy = Store(hass, 1, "sboom_ha.zvuk_accounts", private=True)
         self._write = asyncio.Lock()
@@ -141,7 +147,7 @@ class MusicAccounts:
                     return owner, record["revision"]
         raise AccountError("not_connected")
 
-    async def _save(self, owner, record):
+    async def _save(self, owner, record, *, begin_save=None):
         async with self._write:
             users = self._users.copy()
             previous_revision = users.get(owner, {}).get("revision")
@@ -154,6 +160,8 @@ class MusicAccounts:
                 users[owner] = record
             else:
                 users.pop(owner, None)
+            if begin_save:
+                begin_save()
             await self.store.async_save(users)
             self._users = users
         if not record or record.get("revision") != previous_revision:
@@ -185,8 +193,9 @@ class MusicAccounts:
             async with self._locks[owner]:
                 await self._drop(owner)
         self._lyrics.clear()
+        await self.fallback.aclose()
 
-    async def connect(self, owner, token, revision, *, legacy=None):
+    async def connect(self, owner, token, revision, *, legacy=None, begin_save=None):
         if not isinstance(token, str) or not re.fullmatch(r"[!-~]{12,4096}", token):
             raise AccountError("invalid_token")
         async with self._locks[owner]:
@@ -206,7 +215,7 @@ class MusicAccounts:
                 elif profile == old.get("profile") and "library" in old:
                     data["library"] = old["library"]
                     data["synced_at"] = old.get("synced_at")
-                await self._save(owner, data)
+                await self._save(owner, data, begin_save=begin_save)
             except BaseException:
                 await client.aclose()
                 raise
@@ -235,7 +244,35 @@ class MusicAccounts:
                 await self._drop(owner)
                 raise AccountError("expired") from None
 
-    async def karaoke(self, owner, fallback, duration):
+    async def _external_lyrics(self, owner, revision, tid, duration, native):
+        """Only send metadata from the verified account's exact track to LRCLIB."""
+        try:
+            async with asyncio.timeout(4), self._locks[owner]:
+                record = await self._read(owner)
+                if not record.get("token") or record.get("revision") != revision:
+                    return native
+                client = await self._client(owner, record)
+                cards = await client.get_tracks([tid])
+            if len(cards) != 1 or str(cards[0]["id"]) != tid:
+                return native
+            card = cards[0]
+            seconds = card["duration"]
+            if duration is not None and not abs(duration - seconds) <= 2:
+                return native
+            # Revision namespaces the in-memory cache. The key stays local.
+            return await self.fallback.resolve(
+                native,
+                track_id=f"{revision}:{tid}",
+                artist=", ".join(a["title"] for a in card["artists"]),
+                title=card["title"],
+                album=(card.get("album") or {}).get("title") or "",
+                duration=seconds,
+                enabled=True,
+            )
+        except Exception:
+            return native
+
+    async def karaoke(self, owner, fallback, duration, *, use_fallback=False, estimated=False):
         """Prefer exact-ID lyrics, preserving word timing. Never share them via the HA cache."""
         tid = fallback.get("track_id")
         if (
@@ -247,24 +284,40 @@ class MusicAccounts:
         try:
             async with asyncio.timeout(4):
                 status = await self.status(owner)
-                if not status["connected"]:
+                revision = status["revision"]
+                if not status["connected"] or fallback.get("revision", revision) != revision:
                     return fallback
                 data = await self.request(
                     owner, {"action": "lyrics", "content_id": tid, "revision": status["revision"]}
                 )
             text = (data.get("lyrics") or "")[:65536]
-            timed = _parse_lrc(text) if data.get("type") == "subtitle" else None
-            lines = cached_lines(
-                Lyrics(text, text if timed else None, False, "Zvuk", timed), duration
-            )
+            timed = parse_lrc(text) if text.count("[") <= 1000 else None
+            yrc = text if re.search(r"(?m)^\[\d+,\d+\]\(\d+,\d+,\d+\)", text) else None
+            native = Lyrics(text, text if timed else None, False, "Zvuk", timed, yrc)
+            old = fallback.get("lines") or []
+            lyrics = native
+            if (
+                use_fallback is True
+                and not timed
+                and not yrc
+                and data.get("type") != "instrumental"
+                and not any(row.get("words") or row.get("start") is not None for row in old)
+            ):
+                lyrics = await self._external_lyrics(owner, revision, tid, duration, native)
+            if status != await self.status(owner):
+                return fallback
+            lines = karaoke_lines(lyrics, duration, estimated=estimated)
             if not lines:
                 return fallback
             result = dict(fallback)
-            old = fallback.get("lines") or []
             if any(row.get("words") for row in old) or (
-                old and old[0].get("start") is not None and not timed
+                old and old[0].get("start") is not None and not (timed or yrc)
             ):
                 result["original"] = "\n".join(line["text"] for line in lines)
+            elif lyrics.source == "lrclib":
+                result.update(source="LRCLIB", lines=lines)
+                if text:
+                    result["original"] = text
             else:
                 result.update(source="Zvuk", lines=lines)
             if translation := data.get("translation"):
@@ -339,8 +392,24 @@ class MusicAccounts:
         if action == "visibility":
             await client.set_playlist_public(cid, enabled)
             return {"enabled": enabled}
+        if action == "gigamix":
+            return await client.gigamix(
+                msg.get("prompt"),
+                cursor=msg.get("cursor"),
+                remake=msg.get("remake", False),
+                confirm=msg.get("confirm", False),
+            )
+        if action == "atlas":
+            return await client.atlas(
+                msg.get("island"),
+                wave=msg.get("wave", False),
+                cursor=msg.get("cursor"),
+                confirm=msg.get("confirm", False),
+            )
         if action == "flow":
-            return await client.flow()
+            return await client.flow(
+                **{key: msg[key] for key in ("options", "feedback") if key in msg}
+            )
         if action == "recommendations":
             return await client.recommendations()
         if action == "playlists":

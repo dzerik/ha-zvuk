@@ -20,11 +20,11 @@ from pytest_homeassistant_custom_component.common import (
     async_mock_service,
 )
 from yarl import URL
+from zvuk_client.zvuk_personal import PersonalError
 
 from custom_components.zvuk import stream
 from custom_components.zvuk.access import target
 from custom_components.zvuk.music_account import AccountError
-from custom_components.zvuk.zvuk_personal import PersonalError
 
 from .test_zvuk_personal import data, session
 
@@ -138,7 +138,7 @@ async def test_ws_capabilities_and_isolation(
     assert (await send("capabilities"))["result"] == {
         "version": 1,
         "ready": True,
-        "features": ["music", "catalogue", "account", "stream"],
+        "features": ["music", "catalogue", "account", "stream", "automations", "diagnostics"],
     }
     lookup = AsyncMock(return_value={"tracks": [{"id": "42"}]})
     monkeypatch.setattr(entry.runtime_data.catalogue, "search", lookup)
@@ -166,6 +166,9 @@ async def test_options_login(hass, entry, hass_admin_user):
         assert menu["type"] == FlowResultType.MENU
         form = await options.async_configure(menu["flow_id"], {"next_step_id": "connect"})
         assert form["type"] == FlowResultType.FORM
+        assert form["description_placeholders"] == {
+            "profile_url": "https://zvuk.com/api/tiny/profile"
+        }
         result = await options.async_configure(form["flow_id"], {"token": _SAMPLE})
         assert result["type"] == FlowResultType.CREATE_ENTRY
         assert _SAMPLE not in repr((result, entry.data, entry.options))
@@ -351,6 +354,8 @@ async def test_spoken_stream_is_typed_and_never_rated_as_track(
     )
     assert (await ws.receive_json())["success"]
     api.spoken_stream.assert_awaited_once_with("42", kind)
+    await ws.send_json_auto_id({"type": "zvuk/queue", "action": "status", "player": player})
+    assert (await ws.receive_json())["result"]["media_kind"] == kind
     assert len(calls) == 1
     hass.states.async_set(
         player,
@@ -590,6 +595,7 @@ async def test_current_track_belongs_to_this_output_and_profile(
     report("playing", 5)
     ticket = manager.active[player].ticket
     expected = {"track_id": "42", "revision": ticket.revision, "index": 0, "can_next": True}
+    expected.update(entry_id=manager.active[player].entry_ids[0], source={"kind": "queue"})
     assert await current() == expected
     owner = ticket.owner
     ticket.owner = "other"
@@ -695,7 +701,9 @@ async def test_station_no_unconfirmed_continuation(hass, station_run, case, monk
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("change", ["playing", "foreign", "early_pause"])
+@pytest.mark.parametrize(
+    "change", ["playing", "foreign", "early_pause", "missing_position", "wrong_duration"]
+)
 async def test_station_rechecks_before_sending_next(hass, station_run, change, monkeypatch):
     _, calls, report = station_run
     original = stream._download
@@ -709,6 +717,10 @@ async def test_station_rechecks_before_sending_next(hass, station_run, change, m
             report("playing", 0, media_id="other")
         elif change == "playing":
             report("playing", 10)
+        elif change == "missing_position":
+            report("paused", None, media_id=None, duration=None)
+        elif change == "wrong_duration":
+            report("paused", 154, duration=149)
         else:
             report("paused", 15)
         await asyncio.sleep(0)
@@ -1059,13 +1071,20 @@ async def test_station_delayed_reset_after_frozen(hass, station_run, monkeypatch
 
 @pytest.mark.parametrize("reason", ["unavailable", "network", "limit"])
 async def test_auto_advance_skips_only_explicitly_missing_tracks(hass, station_run, reason):
-    from custom_components.zvuk.zvuk_personal import TrackUnavailable
+    from zvuk_client.zvuk_personal import TrackUnavailable
 
     manager, calls, report = station_run
     queue = next(iter(manager.active.values()))
     personal = manager.streams.accounts._clients[queue.ticket.owner][0]
     if reason == "limit":
-        queue.tracks.extend(str(i) for i in range(45, 80))
+        manager._edit(
+            queue,
+            {
+                "action": "enqueue",
+                "revision": queue.revision,
+                "track_ids": [str(i) for i in range(45, 80)],
+            },
+        )
     resolve = personal.stream.side_effect
     attempted = []
 
@@ -1771,3 +1790,75 @@ async def test_station_reports_same_whole_second_past_nominal_end(
     station_clock.pop()(None)
     await hass.async_block_till_done()
     assert len(calls) == 2 and manager.active[player].index == 1
+
+
+@pytest.mark.parametrize("language,expected", [("ru", "Плейлист"), ("en", "playlist")])
+async def test_sdk_error_uses_ha_translation(
+    hass, entry, hass_ws_client, monkeypatch, language, expected
+):
+    from zvuk_client import OperationError
+
+    hass.config.language = language
+    client = await hass_ws_client()
+    monkeypatch.setattr(
+        entry.runtime_data.catalogue,
+        "search",
+        AsyncMock(side_effect=OperationError("playlist_not_found")),
+    )
+    await client.send_json_auto_id({"type": "zvuk/search", "query": "Test"})
+    error = (await client.receive_json())["error"]
+    assert error["translation_domain"] == "zvuk"
+    assert error["translation_key"] == error["code"] == "playlist_not_found"
+    assert expected.lower() in error["message"].lower()
+
+
+async def test_device_limit_is_distinct_from_expired_auth(hass, entry, hass_ws_client, monkeypatch):
+    from zvuk_client import DeviceLimitExceeded
+
+    client = await hass_ws_client()
+    monkeypatch.setattr(
+        entry.runtime_data.catalogue,
+        "search",
+        AsyncMock(side_effect=DeviceLimitExceeded("device_limit")),
+    )
+    await client.send_json_auto_id({"type": "zvuk/search", "query": "AC/DC"})
+    error = (await client.receive_json())["error"]
+    assert error["translation_key"] == error["code"] == "device_limit"
+
+
+async def test_account_device_id_survives_reload(hass, monkeypatch):
+    from uuid import UUID
+
+    ids = []
+
+    def make_client(token, **kwargs):
+        ids.append(kwargs["device_id"])
+        return AsyncMock()
+
+    monkeypatch.setattr("custom_components.zvuk.music_account.PersonalZvuk", make_client)
+    cfg = MockConfigEntry(domain="zvuk")
+    cfg.add_to_hass(hass)
+    for _ in range(2):
+        assert await hass.config_entries.async_setup(cfg.entry_id)
+        client = cfg.runtime_data.accounts._factory(_SAMPLE)
+        await client.aclose()
+        assert await hass.config_entries.async_unload(cfg.entry_id)
+        await hass.async_block_till_done()
+    assert ids[0] == ids[1] and ids[0] != cfg.entry_id
+    assert UUID(ids[0]).version == 5
+
+
+@pytest.mark.parametrize(("position", "duration"), [(False, None), (0, False)])
+async def test_invalid_empty_pause_does_not_confirm_end(
+    hass, station_run, station_clock, position, duration
+):
+    """False in a broken report is not a measured zero."""
+    _, calls, report = station_run
+    report("playing", 153.5)
+    report("paused", 153.8)
+    await hass.async_block_till_done()
+    assert len(station_clock) == 1
+    report("paused", position, media_id=None, duration=duration)
+    await hass.async_block_till_done()
+    assert len(calls) == 1
+    assert not station_clock

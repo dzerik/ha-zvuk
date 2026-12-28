@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
-
-from custom_components.zvuk.zvuk_personal import PersonalAuthError, PersonalError
+from zvuk_client.zvuk_personal import PersonalAuthError, PersonalError
 
 from .test_zvuk_personal import PLAYLIST, TOKEN, USER, body, data, session
 
@@ -236,7 +235,7 @@ async def test_podcast_pages_are_projected_to_safe_cards():
                 "subtitle": "Аня, Юля",
                 "cover_url": row["image"]["src"],
             },
-            {"id": "11", "title": "Подкаст", "subtitle": "", "cover_url": None},
+            {"id": "11", "title": "Podcast", "subtitle": "", "cover_url": None},
         ]
         assert body(calls[2])["variables"]["cursor"] == "next"
 

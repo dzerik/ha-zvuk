@@ -4,21 +4,25 @@ from __future__ import annotations
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.util.ssl import get_default_context
 
 from .const import DOMAIN
+from .debug import Catalogue, Journal
 from .music_account import AccountError, MusicAccounts
 from .queue import Queues
+from .signin import SignIn
 from .stream import Streams
-from .zvuk_client import ZvukClient
 
 
 class Runtime:
     """Manage network resources, playback grants and listeners together."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, *, device_id: str) -> None:
         self.hass = hass
-        self.catalogue = ZvukClient()
-        self.accounts = MusicAccounts(hass, on_change=self._invalidate)
+        self.journal = Journal()
+        self.catalogue = Catalogue(language=hass.config.language, ssl_context=get_default_context())
+        self.accounts = MusicAccounts(hass, device_id=device_id, on_change=self._invalidate)
+        self.login = SignIn(hass, self.accounts, device_id)
         self.streams = Streams(hass, self.accounts)
         self.queues = Queues(hass, self.streams)
         self.closed = False
@@ -33,8 +37,12 @@ class Runtime:
         if self.closed:
             return
         self.closed = True
+        self.journal.close()
+        self.hass.data.pop("zvuk.journal", None)
+        self.hass.data.pop("zvuk.trace_native", None)
         self.hass.data.pop("zvuk_account_api", None)
-        self.queues.close()
+        await self.login.close()
+        await self.queues.async_close()
         await self.streams.close()
         await self.accounts.close()
         await self.catalogue.aclose()

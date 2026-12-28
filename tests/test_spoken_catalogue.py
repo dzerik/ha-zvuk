@@ -5,9 +5,8 @@ from __future__ import annotations
 from unittest.mock import create_autospec
 
 import pytest
-
-from custom_components.zvuk.spoken_catalogue import spoken_request
-from custom_components.zvuk.zvuk_client import ZvukClient
+from zvuk_client.spoken_catalogue import spoken_request
+from zvuk_client.zvuk_client import ZvukClient
 
 BOOK = {"action": "book", "content_id": "17"}
 PODCAST = {"action": "podcast", "content_id": "23"}
@@ -16,6 +15,7 @@ IMG = {"src": "https://cdn-image.zvuk.com/cover/{size}"}
 
 def guest(*responses):
     client = create_autospec(ZvukClient, instance=True, spec_set=True)
+    client.language = "ru"
     client.catalogue.side_effect = responses
     return client
 

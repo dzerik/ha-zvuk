@@ -16,8 +16,7 @@ import httpx
 import pytest
 import respx
 from PIL import Image
-
-from custom_components.zvuk.zvuk_client import ZvukClient, _dominant_color_from_bytes
+from zvuk_client.zvuk_client import ZvukClient, _dominant_color_from_bytes
 
 PROFILE = "https://zvuk.com/api/tiny/profile"
 SEARCH = "https://zvuk.com/api/tiny/search"
@@ -95,17 +94,17 @@ def test_deeplink_for_rejects_invalid(pt, cid):
 
 
 def test_search_item_subtitle_by_type():
-    from custom_components.zvuk.zvuk_client import ZvukClient as Z
+    from zvuk_client.zvuk_client import ZvukClient as Z
 
     track = Z._search_item({"id": 1, "title": "T", "aname": "A"}, "track", "track")
     assert track["subtitle"] == "A"
     assert track["type"] == "track" and track["pt"] == "track"
 
     artist = Z._search_item({"id": 2, "title": "A"}, "artist", "artist")
-    assert artist["subtitle"] == "Исполнитель"
+    assert artist["subtitle"] == "Artist"
 
     rel = Z._search_item({"id": 3, "title": "R", "aname": "A"}, "release", "release")
-    assert rel["subtitle"] == "A · Альбом"
+    assert rel["subtitle"] == "A · Album"
 
     pl = Z._search_item({"id": 4, "title": "P", "tracks_number": 38}, "playlist", "playlist")
     assert "38" in pl["subtitle"]
@@ -296,7 +295,7 @@ async def test_dominant_cover_color_network_error_not_cached():
 @pytest.mark.asyncio
 async def test_dominant_cover_color_oversized_body_rejected():
     """Тело больше лимита не скармливается Pillow и даёт None."""
-    from custom_components.zvuk.zvuk_client import _MAX_COVER_BYTES
+    from zvuk_client.zvuk_client import _MAX_COVER_BYTES
 
     url = "https://cdn-image.zvuk.com/huge.png"
     async with respx.mock:
@@ -309,7 +308,7 @@ async def test_dominant_cover_color_oversized_body_rejected():
 @pytest.mark.asyncio
 async def test_dominant_cover_color_cache_bounded():
     """Кэш цветов ограничен: произвольные URL не раздувают память."""
-    from custom_components.zvuk.zvuk_client import _COLOR_CACHE_MAX
+    from zvuk_client.zvuk_client import _COLOR_CACHE_MAX
 
     png = _png_bytes((30, 180, 90))
     async with respx.mock:

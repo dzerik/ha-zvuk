@@ -8,11 +8,12 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import Context, callback
 from homeassistant.helpers import selector
+from zvuk_client import DeviceLimitExceeded, PersonalAuthError
 
 from .access import current_user, target
 from .const import DOMAIN
 from .music_account import AccountError, get_accounts
-from .zvuk_personal import PersonalAuthError
+from .runtime import runtime
 
 
 class ZvukConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -52,7 +53,7 @@ class ProfileOptions(OptionsFlow):
         except AccountError:
             return self.async_abort(reason="not_loaded")
         self._revision = status["revision"]
-        actions = ["connect"]
+        actions = ["qr", "connect"]
         if status["can_import"]:
             actions.append("import_sboom")
         if status["connected"]:
@@ -60,6 +61,39 @@ class ProfileOptions(OptionsFlow):
                 actions.append("automation")
             actions.append("disconnect")
         return self.async_show_menu(step_id="init", menu_options=actions)
+
+    _qr: dict[str, Any] | None = None
+
+    async def async_step_qr(self, user_input=None):
+        """Show the owner a one-time link in the standard options flow."""
+        user = current_user()
+        if not user or user.id != self._owner:
+            return self.async_abort(reason="unauthorized")
+        login = runtime(self.hass).login
+        errors = {}
+        try:
+            if self._qr is None:
+                self._qr = await login.request(
+                    user.id, {"action": "start", "revision": self._revision}
+                )
+            elif user_input is not None:
+                status = await login.request(
+                    user.id,
+                    {"action": "poll", "session": self._qr["session"], "revision": self._revision},
+                )
+                if status.get("connected"):
+                    self._qr = None
+                    return self.async_create_entry(title="", data={})
+                errors["base"] = "login_pending"
+        except Exception:
+            self._qr = None
+            return self.async_abort(reason="login_failed")
+        return self.async_show_form(
+            step_id="qr",
+            data_schema=vol.Schema({}),
+            description_placeholders={"url": self._qr["url"]},
+            errors=errors,
+        )
 
     async def async_step_connect(self, user_input=None):
         """Collect the Zvuk token only for the authenticated POST to this flow."""
@@ -120,9 +154,13 @@ class ProfileOptions(OptionsFlow):
                     destination = None
                     if player := user_input.get("player"):
                         destination = await target(self.hass, Context(user_id=user.id), player)
-                        if destination.native:
+                        if destination.native and not callable(
+                            self.hass.data.get("sboom_ha.play_personal")
+                        ):
                             raise AccountError("invalid_player")
                     await accounts.authorize(user.id, self._revision, destination)
+            except DeviceLimitExceeded:
+                errors["base"] = "device_limit"
             except PersonalAuthError:
                 errors["base"] = "invalid_token"
             except AccountError as error:
@@ -142,4 +180,13 @@ class ProfileOptions(OptionsFlow):
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(title="", data={})
-        return self.async_show_form(step_id=action, data_schema=vol.Schema(schema), errors=errors)
+        return self.async_show_form(
+            step_id=action,
+            data_schema=vol.Schema(schema),
+            description_placeholders=(
+                {"profile_url": "https://zvuk.com/api/tiny/profile"}
+                if action == "connect"
+                else None
+            ),
+            errors=errors,
+        )
